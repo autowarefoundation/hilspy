@@ -245,7 +245,8 @@ deadlocking. A Python exception raised in a plugin travels through the core as
   byte after a bad CRC) so every block keeps its raw bytes; bodies go to
   `libsbf::parse_datagram` and `sbf/fields.rs` maps common navigation blocks to
   fields. Encoders follow the SBF reference layouts (PVTGeodetic rev 2,
-  AttEuler rev 1).
+  PosCovGeodetic rev 0, AttEuler rev 1); the `epoch` option rounds defaulted
+  TOWs down to the epoch so blocks sent apart carry their epoch's time.
 * `nmea`, `ubx`, `rtcm`: stream framing per packet source (sentences to
   `\n`; UBX sync, length and Fletcher checksum; RTCM through
   `rtcm_rs::next_msg_frame`), then the `nmea`, `ublox` and `rtcm-rs` crates

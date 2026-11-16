@@ -33,7 +33,7 @@ with hilspy.open("can://vcan0", "dbc:vehicle.dbc") as ecu:
 | `dbc:FILE` | CAN frames <-> DBC messages, via [`can-dbc`](https://crates.io/crates/can-dbc) (options `strict`, `scaling`, `decode_choices`, `e2e`, `ecu`) |
 | `fibex:FILE` | CAN / CAN FD, LIN and FlexRay frames <-> the frames of an ASAM FIBEX channel, via [`afibex`](https://crates.io/crates/afibex) (options `channel`, `schedule`, and the `dbc:` options); see [FIBEX](#fibex-networks) |
 | `someip:FILE` | SOME/IP messages <-> the methods, events and fields of ASAM FIBEX 4 services, parsed by [`afibex`](https://crates.io/crates/afibex) and checked against [`asomeip`](https://crates.io/crates/asomeip) (options `client_id`, `decode_choices`, `stream`); see [SOME/IP](#someip-services) |
-| `sbf` | Septentrio Binary Format stream <-> blocks, via [`libsbf`](https://crates.io/crates/libsbf); encodes `PVTGeodetic` and `AttEuler` |
+| `sbf` | Septentrio Binary Format stream <-> blocks, via [`libsbf`](https://crates.io/crates/libsbf); encodes `PVTGeodetic`, `PosCovGeodetic` and `AttEuler`; option `epoch` (s) dates each block with its epoch's time |
 | `nmea` | NMEA 0183 sentences <-> messages via [`nmea`](https://crates.io/crates/nmea) (`GGA`, `RMC`, `GSV`, ...); encodes `GGA`, `RMC`, `VTG`, `HDT`, `ZDA` |
 | `ubx` | u-blox UBX frames <-> messages via [`ublox`](https://crates.io/crates/ublox) (`NAV-PVT`, `NAV-ATT`, `MON-VER`, ...); encodes `NAV-PVT` |
 | `rtcm` | RTCM 3 corrections <-> messages via [`rtcm-rs`](https://crates.io/crates/rtcm-rs) (`1005`, `1077`, ...), both ways for every message it knows |
@@ -440,6 +440,17 @@ with hilspy.open("tcp://0.0.0.0:28784?listen", "sbf") as receiver:
     )
     receiver.send("AttEuler", {"heading": 90.0, "pitch": 0.0, "roll": 0.0})
     # tow/wnc default to the current GPS time
+```
+
+A driver that pairs blocks by their `tow` (septentrio_gnss_driver's
+NavSatFix needs `PVTGeodetic` and `PosCovGeodetic` of the same epoch) gets
+matching ones with `epoch`: every defaulted `tow` is rounded down to a
+multiple of it, as a receiver dates the blocks of one epoch.
+
+```python
+with hilspy.open("tcp://0.0.0.0:28784?listen", "sbf", epoch=0.1) as receiver:
+    receiver.send("PVTGeodetic", {"mode": 1, "latitude": lat_rad, "longitude": lon_rad, "height": 40.0})
+    receiver.send("PosCovGeodetic", {"mode": 1, "cov_latlat": 0.25, "cov_lonlon": 0.25, "cov_hgthgt": 1.0})
 ```
 
 ### GNSS receivers (NMEA, UBX, RTCM) over serial

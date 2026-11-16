@@ -6,16 +6,21 @@
 //! (`PVTGeodetic`, ..., or `Block<number>` for one without a parser), with
 //! `tow` and `wnc` always present.
 //!
-//! Encoding takes `PVTGeodetic` and `AttEuler` messages (the fields of
-//! [`crate::sbf::encode`]); `tow`/`wnc` default to the GPS time of the
-//! message (its channel's virtual clock), else of now.
+//! Encoding takes `PVTGeodetic`, `PosCovGeodetic` and `AttEuler` messages
+//! (the fields of [`crate::sbf::encode`]); `tow`/`wnc` default to the GPS
+//! time of the message (its channel's virtual clock), else of now.
+//!
+//! Option `epoch` (seconds): the defaulted `tow` is that time rounded down to
+//! a multiple of the epoch, as a receiver dates every block of an epoch with
+//! the epoch's time. Blocks a driver pairs by their `tow` (PVTGeodetic and
+//! PosCovGeodetic for a NavSatFix) then match although they are sent apart.
 
 use std::collections::HashMap;
 
 use super::Codec;
 use crate::error::{Error, Result};
 use crate::message::{now_timestamp, Message, Packet};
-use crate::sbf::encode::{AttEuler, PvtGeodetic};
+use crate::sbf::encode::{AttEuler, PosCovGeodetic, PvtGeodetic};
 use crate::sbf::{Block, Decoder};
 use crate::url::CodecSpec;
 use crate::value::Value;
@@ -37,6 +42,8 @@ pub(crate) fn gps_time(unix: f64) -> (u16, u32) {
 pub(crate) struct Sbf {
     /// One stream per packet source (TCP connection).
     decoders: HashMap<Option<u64>, Decoder>,
+    /// Defaulted TOWs are rounded down to a multiple of this (ms, >= 1).
+    epoch_ms: u32,
 }
 
 impl Sbf {
@@ -44,9 +51,20 @@ impl Sbf {
         if spec.argument.is_some() {
             return Err(Error::Config("the sbf codec takes no argument".into()));
         }
-        spec.options.finish("the sbf codec")?;
+        let mut o = spec.options;
+        let epoch_ms = match o.take_f64("epoch")? {
+            None => 1,
+            Some(e) if (0.001..=60.0).contains(&e) => (e * 1000.0).round() as u32,
+            Some(e) => {
+                return Err(Error::Config(format!(
+                    "option epoch: {e} is not a time in seconds from 0.001 to 60"
+                )))
+            }
+        };
+        o.finish("the sbf codec")?;
         Ok(Self {
             decoders: HashMap::new(),
+            epoch_ms,
         })
     }
 }
@@ -175,6 +193,29 @@ fn encode_pvt_geodetic(mut f: Fields, wnc: u16, tow: u32) -> Result<Vec<u8>> {
     block.encode()
 }
 
+fn encode_pos_cov_geodetic(mut f: Fields, wnc: u16, tow: u32) -> Result<Vec<u8>> {
+    f.ignore_decoded();
+    let d = PosCovGeodetic::default();
+    let block = PosCovGeodetic {
+        tow: f.int("tow")?.or(Some(tow)),
+        wnc: f.int("wnc")?.or(Some(wnc)),
+        mode: f.int("mode")?.unwrap_or(d.mode),
+        error: f.int("error")?.unwrap_or(d.error),
+        cov_latlat: f.f64("cov_latlat")?,
+        cov_lonlon: f.f64("cov_lonlon")?,
+        cov_hgthgt: f.f64("cov_hgthgt")?,
+        cov_bb: f.f64("cov_bb")?,
+        cov_latlon: f.f64("cov_latlon")?,
+        cov_lathgt: f.f64("cov_lathgt")?,
+        cov_latb: f.f64("cov_latb")?,
+        cov_lonhgt: f.f64("cov_lonhgt")?,
+        cov_lonb: f.f64("cov_lonb")?,
+        cov_hb: f.f64("cov_hb")?,
+    };
+    f.finish("PosCovGeodetic")?;
+    block.encode()
+}
+
 fn encode_att_euler(mut f: Fields, wnc: u16, tow: u32) -> Result<Vec<u8>> {
     f.ignore_decoded();
     let block = AttEuler {
@@ -198,14 +239,18 @@ impl Codec for Sbf {
     fn encode(&mut self, message: &Message) -> Result<Vec<Packet>> {
         // The message's time (a virtual clock's), else now.
         let (wnc, tow) = gps_time(message.timestamp().unwrap_or_else(now_timestamp));
+        // The epoch's time: a multiple of the epoch within the week (a week
+        // is a whole number of milliseconds, so epochs never straddle it).
+        let tow = tow - tow % self.epoch_ms;
         let fields = Fields(message.fields.clone());
         let data = match message.name.as_deref().unwrap_or_default() {
             "PVTGeodetic" => encode_pvt_geodetic(fields, wnc, tow)?,
+            "PosCovGeodetic" => encode_pos_cov_geodetic(fields, wnc, tow)?,
             "AttEuler" => encode_att_euler(fields, wnc, tow)?,
             other => {
                 return Err(Error::NotFound(format!(
-                    "the sbf codec cannot encode {other:?} (PVTGeodetic, AttEuler; \
-                     other blocks: send their bytes as data)"
+                    "the sbf codec cannot encode {other:?} (PVTGeodetic, PosCovGeodetic, \
+                     AttEuler; other blocks: send their bytes as data)"
                 )))
             }
         };
@@ -267,5 +312,79 @@ mod tests {
             ))
             .is_err());
         assert!(c.encode(&Message::new("Nope", vec![])).is_err());
+    }
+
+    fn open(options: &[(&str, Value)]) -> Result<Sbf> {
+        let o = options
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect();
+        Sbf::open(CodecSpec::parse("sbf", o)?)
+    }
+
+    fn decode_all(c: &mut Sbf, bytes: Vec<u8>) -> Vec<Message> {
+        c.decode(Packet::bytes(bytes)).unwrap()
+    }
+
+    #[test]
+    fn pos_cov_geodetic_round_trips() {
+        let mut c = open(&[]).unwrap();
+        let cov = Message::new(
+            "PosCovGeodetic",
+            vec![
+                ("tow".into(), Value::Int(345_600_100)),
+                ("wnc".into(), Value::Int(2340)),
+                ("mode".into(), Value::Int(4)),
+                ("cov_latlat".into(), Value::Float(0.25)),
+                ("cov_lonlon".into(), Value::Float(0.5)),
+                ("cov_hgthgt".into(), Value::Float(1.0)),
+            ],
+        );
+        let bytes = c.encode(&cov).unwrap().remove(0).data;
+        let out = decode_all(&mut c, bytes);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name.as_deref(), Some("PosCovGeodetic"));
+        assert_eq!(out[0].field("tow"), Some(&Value::Int(345_600_100)));
+        assert_eq!(out[0].field("wnc"), Some(&Value::Int(2340)));
+        assert_eq!(out[0].field("mode"), Some(&Value::Int(4)));
+        assert_eq!(out[0].field("cov_latlat"), Some(&Value::Float(0.25)));
+        assert_eq!(out[0].field("cov_lonlon"), Some(&Value::Float(0.5)));
+        assert_eq!(out[0].field("cov_hgthgt"), Some(&Value::Float(1.0)));
+        // Unset covariances go out as do-not-use values, which decode as null.
+        assert_eq!(out[0].field("cov_bb"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn epoch_dates_blocks_sent_apart_with_the_same_tow() {
+        let mut c = open(&[("epoch", Value::Float(0.1))]).unwrap();
+        // 2024-01-01T00:00:00.137Z and .199Z: the same 100 ms epoch.
+        let at = |t: f64, name: &str| {
+            let mut m = Message::new(name, vec![]);
+            m.packet.get_or_insert_with(Packet::default).timestamp = Some(t);
+            m
+        };
+        let mut bytes = c
+            .encode(&at(1_704_067_200.137, "PVTGeodetic"))
+            .unwrap()
+            .remove(0)
+            .data;
+        bytes.extend(
+            c.encode(&at(1_704_067_200.199, "PosCovGeodetic"))
+                .unwrap()
+                .remove(0)
+                .data,
+        );
+        let out = decode_all(&mut c, bytes);
+        let epoch = Value::Int(((24 * 3600 + 18) * 1000 + 100).into());
+        assert_eq!(out[0].field("tow"), Some(&epoch));
+        assert_eq!(out[1].field("tow"), Some(&epoch));
+        // An explicit tow is kept as it is.
+        let mut m = at(1_704_067_200.137, "PVTGeodetic");
+        m.fields.push(("tow".into(), Value::Int(123)));
+        let bytes = c.encode(&m).unwrap().remove(0).data;
+        let out = decode_all(&mut c, bytes);
+        assert_eq!(out[0].field("tow"), Some(&Value::Int(123)));
+        assert!(open(&[("epoch", Value::Float(0.0))]).is_err());
+        assert!(open(&[("epoch", Value::Float(120.0))]).is_err());
     }
 }
