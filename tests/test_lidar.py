@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import urllib.error
+import urllib.request
 from array import array
 from pathlib import Path
 
@@ -281,3 +283,30 @@ def test_scanning_options(mem: str, tmp_path: Path) -> None:
         raw.send(hilspy.Message(data=b"\x00" * 64))
         with pytest.raises(hilspy.Error, match="not a falcon_k1 packet"):
             lidar.recv(timeout=1)
+
+
+def test_seyond_command_api(mem: str, free_port: int, tmp_path: Path) -> None:
+    def get(query: str) -> bytes:
+        url = f"http://127.0.0.1:{free_port}/command/?{query}"
+        with urllib.request.urlopen(url, timeout=5) as r:
+            body: bytes = r.read()
+            return body
+
+    with hilspy.open(mem, "lidar:robin_e1x", http=f"127.0.0.1:{free_port}", data_port=9000):
+        # What the SDK asks before it reads packets.
+        assert get("get_frame_rate") == b"10"
+        assert get("get_udp_ports_ip") == b"9000,9000,9000,127.0.0.1"
+        assert get("set_udp_ports_ip=9100,9100,9100") == b""
+        assert get("get_udp_ports_ip") == b"9100,9100,9100,127.0.0.1"
+        assert get("get_model") == b"Robin-E1X"
+        with pytest.raises(urllib.error.HTTPError, match="404"):
+            get("get_nothing")
+        # The angle table, as the sensor serves it: a file angle_table takes.
+        table = tmp_path / "table.bin"
+        table.write_bytes(get("get_anglehv_table"))
+    with hilspy.open(mem, "lidar:robin_e1x", angle_table=str(table)) as lidar:
+        assert lidar is not None
+    with pytest.raises(hilspy.Error, match="not a Seyond"):
+        hilspy.open(mem, "lidar:vlp16", http=f"127.0.0.1:{free_port}")
+    with pytest.raises(hilspy.Error, match="needs option http"):
+        hilspy.open(mem, "lidar:falcon_k1", data_port=9000)

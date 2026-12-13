@@ -392,7 +392,8 @@ def open(url: str, codec: str = "raw", *, clock: Clock | None = None, **options:
     (option ``talker``), ``ubx``, ``rtcm``, ``lidar:MODEL``
     (Hesai/Velodyne/Seyond/Cepton data packets <-> ``scan`` point clouds;
     options ``frame``, ``phase``, ``rpm``, ``frame_rate``, ``return_mode``,
-    ``angle_table``, ``pace``, ``profiles``). Keyword
+    ``angle_table``, ``pace``, ``profiles``, and ``http``, ``data_port``
+    to answer a Seyond SDK's HTTP command requests). Keyword
     arguments configure the codec.
 
     With ``clock=`` (a :class:`Clock`) the channel runs on simulated time:

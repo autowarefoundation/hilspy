@@ -206,19 +206,24 @@ message SeyondLayout {
   double h_step = 11;
   double v_step = 12;
   uint32 rows_per_channel = 13;
+  // What the sensor answers to `/command/?get_model`, which the ROS driver
+  // reads to tell Falcon-K1 (`k`) from Falcon-K2 (`f`); default `model`.
+  string command_model = 14;
 }
 
 // The table that aims COMPACT blocks' channels: `AngleHV {int16 v, h}`
-// entries in angle units. The sensor serves its own
-// (`http://LIDAR:8010/command/?get_anglehv_table`, the `lidar` codec's
-// `angle_table` option); without one, hilspy builds a nominal table from
-// the profile: a regular grid over the field of view.
+// entries in angle units. Every sensor has its own, calibrated in the
+// factory, and serves it (`http://LIDAR:8010/command/?get_anglehv_table`).
+// A profile can embed one (`table`); the `lidar` codec's `angle_table`
+// option replaces it; without either, hilspy builds a nominal table from
+// the profile: a regular grid over the field of view, which only hilspy
+// reads correctly.
 message AngleTable {
   enum Kind {
     // [facet 4][polygon 65][set][channel 8], interpolated along the polygon
     // angle (-45..45 degrees, 256 angle units a step): Robin.
     POLYGON = 0;
-    // [scan_id rows][columns]: a block's channels are `scan_idx` + 0..7
+    // scan_id rows by columns: a block's channels are `scan_idx` + 0..7
     // of a row (Hummingbird).
     GRID = 1;
   }
@@ -232,6 +237,9 @@ message AngleTable {
   // POLYGON nominal table: horizontal angle per polygon angle (degrees per
   // degree; the polygon's mirror doubles it, the optics shape it).
   double h_gain = 5;
+  // A sensor's own table, as it serves it: an InnoDataPacket of `item_type`
+  // (`examples/seyond_profile.rs` makes a profile of one).
+  bytes table = 6;
 }
 
 // The SDK's position corrections ("nps adjustment"), int8 steps of `unit`

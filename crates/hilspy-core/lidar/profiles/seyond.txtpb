@@ -185,6 +185,7 @@ profiles {
     h_step: 0.09
     v_step: 0.135
     rows_per_channel: 8
+    command_model: "k"
   }
   return_modes { code: 1 name: "strongest" returns: "strongest" }
   return_modes { code: 2 name: "two_strongest" returns: "strongest" returns: "second_strongest" }
@@ -345,6 +346,7 @@ profiles {
     h_step: 0.09
     v_step: 0.135
     rows_per_channel: 8
+    command_model: "f"
   }
   return_modes { code: 1 name: "strongest" returns: "strongest" }
   return_modes { code: 2 name: "two_strongest" returns: "strongest" returns: "second_strongest" }

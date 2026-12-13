@@ -534,3 +534,58 @@ fn cepton_frames_are_parity_runs() {
     assert!(m.decode(b"INFZ....", None).unwrap().frame == Frame::None);
     assert!(m.decode(b"\x01\x02\x03", None).is_err());
 }
+
+#[test]
+fn seyond_profiles_embed_a_sensor_table() {
+    let nominal = model("robin_e1x");
+    // A sensor's own table: the nominal one, every entry moved.
+    let mut table = nominal.angle_table_packet().unwrap();
+    let size = table.len();
+    for o in (80..size - 512).step_by(4) {
+        let v = i16::from_le_bytes([table[o], table[o + 1]]) + 7;
+        table[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    seyond::finish(&mut table, size);
+    let with = |t: Vec<u8>| {
+        let mut p = find("robin_e1x", &[]).unwrap().clone();
+        let Some(Format::Seyond(l)) = &mut p.format else {
+            unreachable!()
+        };
+        l.angle_table.as_mut().unwrap().table = t;
+        Model::new(Box::leak(Box::new(p)))
+    };
+    let unit = with(table.clone()).unwrap();
+    // The table is served as the sensor served it, and used to decode.
+    assert_eq!(unit.angle_table_packet().unwrap(), table);
+    assert_eq!(
+        unit.command_info(10.0, 8010).unwrap().table,
+        Some(table.clone())
+    );
+    let pts = fov_points(&unit, 20.0, 2.0);
+    let pts = Points::Cartesian {
+        x: pts.0,
+        y: pts.1,
+        z: pts.2,
+    };
+    let packets = Encoder::new(&unit, None, None)
+        .unwrap()
+        .encode(&unit, &pts, None, 1.0)
+        .unwrap();
+    let z = |m: &Model| m.decode(&packets[0].data, None).unwrap().cloud.z;
+    assert_ne!(z(&unit), z(&nominal));
+    // A table that is not the sensor's is refused.
+    let mut bad = table.clone();
+    bad[100] ^= 1;
+    assert!(with(bad)
+        .unwrap_err()
+        .to_string()
+        .contains("angle_table.table"));
+    assert!(with(model("hummingbird_d1").angle_table_packet().unwrap()).is_err());
+    // Falcon models answer get_model with the SDK's letter.
+    assert_eq!(model("falcon_k2").command_info(10.0, 1).unwrap().model, "f");
+    assert_eq!(
+        model("robin_w").command_info(10.0, 1).unwrap().model,
+        "Robin-W"
+    );
+    assert!(model("vlp16").command_info(10.0, 1).is_none());
+}

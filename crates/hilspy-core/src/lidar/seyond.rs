@@ -319,6 +319,8 @@ pub(crate) struct Seyond {
     rows_per_channel: usize,
     /// The SDK drops COMPACT polygon points outside +-this (angle units).
     fov_h: Option<i32>,
+    /// The table packet a sensor's table came in, served as is.
+    table_packet: Option<Vec<u8>>,
 }
 
 /// Where an encoder's COMPACT firings aim.
@@ -418,6 +420,7 @@ impl Seyond {
         if block == BlockKind::Compact {
             let t = l
                 .angle_table
+                .as_ref()
                 .ok_or_else(|| bad("COMPACT blocks need an angle_table".into()))?;
             let tk = TableKind::try_from(t.kind).map_err(|_| bad("unknown angle table".into()))?;
             let (sets, columns) = (t.sets as usize, t.columns as usize);
@@ -444,7 +447,7 @@ impl Seyond {
             0 => (MTU_PAYLOAD - HEADER) / block_size,
             n => n,
         };
-        Ok(Self {
+        let mut s = Self {
             channels,
             block,
             format,
@@ -467,7 +470,13 @@ impl Seyond {
             v_step: l.v_step,
             rows_per_channel: (l.rows_per_channel as usize).max(1),
             fov_h,
-        })
+            table_packet: None,
+        };
+        if let Some(t) = l.angle_table.as_ref().filter(|t| !t.table.is_empty()) {
+            s.set_angle_table(&p.name, &t.table)
+                .map_err(|e| bad(format!("angle_table.table: {e}")))?;
+        }
+        Ok(s)
     }
 
     pub(crate) fn max_packet_size(&self) -> usize {
@@ -520,12 +529,16 @@ impl Seyond {
             entries,
             ..t.clone()
         });
+        self.table_packet = Some(data[..size].to_vec());
         Ok(())
     }
 
     /// The angle table as an InnoDataPacket (the sensor's format).
     pub(crate) fn angle_table_packet(&self) -> Option<Vec<u8>> {
         let t = self.table.as_ref()?;
+        if let Some(p) = &self.table_packet {
+            return Some(p.clone());
+        }
         let mut d = vec![0u8; HEADER + 10 + t.entries.len() * 4 + 512];
         d[HEADER] = 0;
         d[HEADER + 1] = 1;
@@ -1227,7 +1240,7 @@ impl Seyond {
 }
 
 /// Write the size and checksum.
-fn finish(d: &mut [u8], size: usize) {
+pub(super) fn finish(d: &mut [u8], size: usize) {
     d[10..14].copy_from_slice(&(size as u32).to_le_bytes());
     let crc = packet_crc(d, size);
     d[6..10].copy_from_slice(&crc.to_le_bytes());

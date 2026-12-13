@@ -512,15 +512,44 @@ is `None` and `azimuth` is degrees clockwise from forward. Sending takes
 so Falcon and Robin-W points come back exactly (to 5 mm); hilspy writes the
 same position corrections the Seyond SDK adds, and keeps the nearest point
 per cell of the sensor's scan grid. Robin-E1X and Hummingbird-D1 send
-*compact* packets aimed by the sensor's own angle table: pass the table the
-sensor serves (`http://SENSOR:8010/command/?get_anglehv_table`, saved as
-is) with `angle_table="table.bin"`; without it hilspy uses a regular
-nominal table, which only hilspy reads correctly. Cepton points are sent as
+*compact* packets aimed by the sensor's own angle table, its factory
+calibration (24,960 and 49,152 angle pairs), which no profile parameter
+reproduces. Save the table the sensor serves
+(`http://SENSOR:8010/command/?get_anglehv_table`, as is) and pass it with
+`angle_table="table.bin"`, or embed it in a profile of that unit:
+
+```sh
+cargo run -p hilspy-core --example seyond_profile -- robin_e1x table.bin unit.binpb
+```
+
+and open `lidar:robin_e1x` with `profiles="unit.binpb"` (a fourth argument
+names the profile, to keep several units in one file). Without a table
+hilspy uses a regular nominal one, which only hilspy reads correctly.
+
+A Seyond SDK client (`get_pcd`, the ROS driver) asks a sensor over HTTP for
+its versions, frame rate, UDP ports and angle table before it reads
+packets. With `http="HOST:PORT"` the codec answers those requests (on
+`/command/`, as the sensor does on port 8010), so the SDK reads hilspy's
+stream as a live sensor: the table is served exactly as it was loaded,
+`get_udp_ports_ip` reports `data_port` (default: the profile's port) and
+the client's address, and settings (`set_return_mode`, ...) are accepted.
+Send the packets to that port:
+
+```python
+with hilspy.open(
+    "udp://127.0.0.1:8010", "lidar:robin_e1x", http="127.0.0.1:8010", profiles="unit.binpb"
+) as lidar:
+    lidar.send("scan", {"x": x, "y": y, "z": z})
+# get_pcd --lidar-ip 127.0.0.1 --lidar-port 8010 --lidar-udp-port 8010 ...
+```
+
+Cepton points are sent as
 given (5 mm units); `intensity` is the raw reflectivity byte, which the
 Cepton SDK maps to a reflectivity. Only Cepton's standard STDV points are
 read, not the version-3 Ultra formats. hilspy's packets were checked
 against the official SDKs: the Seyond SDK (`get_pcd`) decodes them to the
-same points, and Cepton SDK3 reads them to the same coordinates, channels
+same points, also live through `http` (fetching a unit's embedded table),
+and Cepton SDK3 reads them to the same coordinates, channels
 and times, and SDK2 to the same frames.
 
 Profiles are protobuf messages (schema:
@@ -534,7 +563,8 @@ write a `ProfileSet` in text format, compile it with any protobuf tool
 and pass it with `profiles="my_lidars.binpb"`; it is searched before the
 defaults. Channel angles are
 nominal values from [tier4/nebula](https://github.com/tier4/nebula)'s
-calibration files; per-unit calibration is not applied. Seyond profiles
+calibration files; per-unit calibration is not applied (but for a Seyond
+angle table, above). Seyond profiles
 take their correction tables from the
 [Seyond LiDAR SDK](https://github.com/Seyond-Inc/inno-lidar-sdk)
 (2-clause BSD; notice in `lidar/profiles/seyond.txtpb`).

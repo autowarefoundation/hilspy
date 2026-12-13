@@ -13,6 +13,8 @@
 //! | `return_mode` | `strongest` | return mode of encoded packets (single-return) |
 //! | `angle_table` | nominal | the sensor's angle table file (Seyond Robin-E1X, Hummingbird) |
 //! | `pace` | `true` | send a scan's packets spread over its duration, as the sensor does |
+//! | `http` | | `HOST:PORT` to answer a Seyond sensor's HTTP command API on (its port is 8010) |
+//! | `data_port` | profile `port` | the UDP data port the command API reports (with `http`) |
 //!
 //! Decoded messages are named `scan`, with arrays `x`, `y`, `z` (metres;
 //! x forward, y left, z up), `intensity`, `channel`, `azimuth` (degrees),
@@ -33,6 +35,12 @@
 //! channel and column; or of one frame: Seyond keeps the nearest point per
 //! cell of its scan grid (or per angle-table slot), Cepton every point in
 //! the field of view. A decoded scan can be sent back unchanged.
+//!
+//! With `http`, the codec answers what a Seyond SDK client asks a sensor
+//! before it reads packets (versions, frame rate, UDP ports, the angle
+//! table: [`crate::lidar::command`]), so `get_pcd` or the ROS driver reads
+//! the encoded stream live. The UDP ports it reports are `data_port` and the
+//! client's address; send the packets there.
 
 use std::collections::HashMap;
 
@@ -68,6 +76,8 @@ pub(crate) struct Lidar {
     phase: f64,
     /// One scan in progress per packet source.
     scans: HashMap<Option<u64>, Assembly>,
+    /// The Seyond command API, served while the codec is open.
+    _http: Option<lidar::command::CommandServer>,
 }
 
 impl Lidar {
@@ -110,6 +120,33 @@ impl Lidar {
         let return_mode = o.take_str("return_mode")?;
         let pace = o.take_bool("pace", true)?;
         let encoder = Encoder::new(&model, rpm, return_mode.as_deref())?;
+        let data_port = o.take_f64("data_port")?;
+        let http = match o.take_str("http")? {
+            Some(addr) => {
+                let port = match data_port {
+                    None => model.profile.port as f64,
+                    Some(p) => p,
+                };
+                if !(port.fract() == 0.0 && (1.0..=65535.0).contains(&port)) {
+                    return Err(Error::Config(format!(
+                        "option data_port: {port} is not a UDP port"
+                    )));
+                }
+                let info = model
+                    .command_info(encoder.rpm() / 60.0, port as u16)
+                    .ok_or_else(|| {
+                        Error::Config(format!(
+                            "option http: {} is not a Seyond sensor (only they have a command API)",
+                            model.name()
+                        ))
+                    })?;
+                Some(lidar::command::CommandServer::start(&addr, info)?)
+            }
+            None if data_port.is_some() => {
+                return Err(Error::Config("option data_port needs option http".into()))
+            }
+            None => None,
+        };
         o.finish("the lidar codec")?;
         Ok(Self {
             model,
@@ -118,6 +155,7 @@ impl Lidar {
             pace,
             phase,
             scans: HashMap::new(),
+            _http: http,
         })
     }
 
@@ -509,6 +547,22 @@ mod tests {
             &[("profiles", Value::Str("/nonexistent".into()))]
         )
         .contains("/nonexistent"));
+        let http = |v: &str| ("http", Value::Str(v.into()));
+        assert!(open("lidar:vlp16", &[http("127.0.0.1:0")]).contains("not a Seyond"));
+        assert!(open("lidar:robin_w", &[http("nowhere")]).contains("nowhere"));
+        assert!(
+            open("lidar:robin_w", &[("data_port", Value::Int(9))]).contains("needs option http")
+        );
+        assert!(open(
+            "lidar:robin_w",
+            &[http("127.0.0.1:0"), ("data_port", Value::Int(70000))]
+        )
+        .contains("70000"));
+        let c = codec(
+            "lidar:robin_e1x",
+            &[http("127.0.0.1:0"), ("frame_rate", Value::Int(20))],
+        );
+        assert!(c._http.as_ref().unwrap().local_addr().port() > 0);
         let mut c = codec("lidar:vlp16", &[("rpm", Value::Str("1200".into()))]);
         assert!(c.encode(&Message::new("cloud", vec![])).is_err());
         assert!(c.encode(&Message::new("scan", vec![])).is_err());

@@ -282,6 +282,14 @@ deadlocking. A Python exception raised in a plugin travels through the core as
   these. Both were cross-checked against the vendors' SDKs (Seyond
   `get_pcd` on hilspy's packets, and hilspy on random SDK-built packets;
   Cepton SDK2/SDK3 over UDP).
+  A Robin-E1X or Hummingbird-D1 unit's angle table is factory calibration,
+  so it is data too: `AngleTable.table` embeds the packet the sensor serves
+  (`examples/seyond_profile.rs`), kept byte for byte. The SDK asks a live
+  sensor for it, its ports and versions over HTTP before reading packets;
+  the codec option `http` starts `src/lidar/command.rs`, a std-only server
+  of those `/command/` requests (one thread, one request per connection,
+  no `X-INNO-CRC32`, which the SDK checks only when present), for the life
+  of the codec.
   Decoding yields per-point columns (`Value::Array`, `array.array` in
   Python) and cuts scans where the azimuth passes `phase` (or one message per
   packet). Encoding grids a point cloud into the firing columns of one

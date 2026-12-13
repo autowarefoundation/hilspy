@@ -14,6 +14,7 @@
 //! packets of one revolution or frame.
 
 mod cepton;
+pub mod command;
 mod packet;
 mod seyond;
 
@@ -434,6 +435,26 @@ impl Model {
             Kind::Seyond(s) => s.angle_table_packet(),
             _ => None,
         }
+    }
+
+    /// What a Seyond model answers on its HTTP command port, encoding
+    /// `frame_rate` frames a second to UDP port `data_port`.
+    pub fn command_info(&self, frame_rate: f64, data_port: u16) -> Option<command::SensorInfo> {
+        let (Kind::Seyond(s), Some(Format::Seyond(l))) = (&self.kind, &self.profile.format) else {
+            return None;
+        };
+        let model = if l.command_model.is_empty() {
+            &self.profile.model
+        } else {
+            &l.command_model
+        };
+        Some(command::SensorInfo {
+            table: s.angle_table_packet(),
+            frame_rate,
+            data_port,
+            model: model.clone(),
+            serial: format!("HILSPY-{}", self.profile.name),
+        })
     }
 
     pub(crate) fn blocks(&self) -> Option<&Blocks> {
