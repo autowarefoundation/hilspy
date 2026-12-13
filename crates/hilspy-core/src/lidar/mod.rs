@@ -449,7 +449,7 @@ impl Model {
             &l.command_model
         };
         Some(command::SensorInfo {
-            table: s.angle_table_packet(),
+            table: s.angle_table_packet().map(Into::into),
             frame_rate,
             data_port,
             model: model.clone(),

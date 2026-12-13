@@ -19,6 +19,7 @@ ublox.workspace = true
 rtcm-rs.workspace = true
 serde_json.workspace = true
 autosar-e2e.workspace = true
+crc.workspace = true
 blf_asc.workspace = true
 thiserror.workspace = true
 opentelemetry.workspace = true

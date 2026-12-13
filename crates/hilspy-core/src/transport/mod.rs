@@ -28,12 +28,21 @@ mod udp;
 mod v4l2;
 
 use std::collections::HashMap;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use crate::error::{Error, Result};
 use crate::message::Packet;
 use crate::url::Endpoint;
+
+/// The first address `addr` (`HOST:PORT`) resolves to.
+pub(crate) fn resolve(addr: &str) -> Result<SocketAddr> {
+    addr.to_socket_addrs()
+        .map_err(|e| Error::Config(format!("cannot resolve {addr:?}: {e}")))?
+        .next()
+        .ok_or_else(|| Error::Config(format!("{addr:?} resolves to no address")))
+}
 
 /// A packet transport. Methods take `&self`: one transport serves a
 /// receiving thread and periodic senders at once.

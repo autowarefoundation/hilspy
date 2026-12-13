@@ -7,7 +7,7 @@
 //! (forward), int16 z (up) in units of 5 mm, u8 reflectivity, u8
 //! microseconds since the previous point, u8 channel, u8 flags.
 
-use super::packet::{Cloud, Decoded, Encoder, Frame, Points};
+use super::packet::{i16_at, u16_at, u32_at, Cloud, Decoded, Encoder, Frame, Points};
 use super::proto::{CeptonLayout, Profile};
 use super::Model;
 use crate::error::{Error, Result};
@@ -90,7 +90,7 @@ impl Cepton {
         }
         let header = usize::from(data[5]);
         let point = usize::from(data[17]);
-        let count = usize::from(u16::from_le_bytes([data[18], data[19]]));
+        let count = usize::from(u16_at(data, 18));
         if data[4] == 3 {
             return Err(Error::decode(format!(
                 "{name}: STDV version 3 (the Ultra formats) is not supported"
@@ -104,7 +104,7 @@ impl Cepton {
             )));
         }
         let start = i64::from_le_bytes(data[8..16].try_into().unwrap()) * 1000;
-        let sequence = u32::from_le_bytes(data[20..24].try_into().unwrap());
+        let sequence = u32_at(data, 20);
         let (min, max) = (model.profile.min_range, model.profile.max_range);
         let mut cloud = Cloud::default();
         let mut runs: Vec<(usize, bool)> = Vec::new();
@@ -120,9 +120,9 @@ impl Cepton {
             if flags & NO_RETURN != 0 {
                 continue;
             }
-            let xc = f64::from(i16::from_le_bytes([p[0], p[1]])) * UNIT;
-            let yc = f64::from(u16::from_le_bytes([p[2], p[3]])) * UNIT;
-            let zc = f64::from(i16::from_le_bytes([p[4], p[5]])) * UNIT;
+            let xc = f64::from(i16_at(p, 0)) * UNIT;
+            let yc = f64::from(u16_at(p, 2)) * UNIT;
+            let zc = f64::from(i16_at(p, 4)) * UNIT;
             let d = (xc * xc + yc * yc + zc * zc).sqrt();
             if d < min || d > max {
                 continue;
@@ -259,7 +259,6 @@ impl Cepton {
                 ..Packet::default()
             });
         }
-        enc.frame += 1;
         Ok(packets)
     }
 }

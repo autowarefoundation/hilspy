@@ -120,20 +120,21 @@ impl Lidar {
         let return_mode = o.take_str("return_mode")?;
         let pace = o.take_bool("pace", true)?;
         let encoder = Encoder::new(&model, rpm, return_mode.as_deref())?;
-        let data_port = o.take_f64("data_port")?;
+        let data_port = o.take_u16("data_port")?;
         let http = match o.take_str("http")? {
             Some(addr) => {
                 let port = match data_port {
-                    None => model.profile.port as f64,
                     Some(p) => p,
+                    None => u16::try_from(model.profile.port).map_err(|_| {
+                        Error::Config(format!(
+                            "{}: port {} is not a UDP port",
+                            model.name(),
+                            model.profile.port
+                        ))
+                    })?,
                 };
-                if !(port.fract() == 0.0 && (1.0..=65535.0).contains(&port)) {
-                    return Err(Error::Config(format!(
-                        "option data_port: {port} is not a UDP port"
-                    )));
-                }
                 let info = model
-                    .command_info(encoder.rpm() / 60.0, port as u16)
+                    .command_info(encoder.rpm() / 60.0, port)
                     .ok_or_else(|| {
                         Error::Config(format!(
                             "option http: {} is not a Seyond sensor (only they have a command API)",
@@ -204,12 +205,14 @@ impl Lidar {
         }
     }
 
-    fn decode_scan(&mut self, d: Decoded, source: Option<u64>) -> Vec<Message> {
-        match &d.frame {
+    fn decode_scan(&mut self, mut d: Decoded, source: Option<u64>) -> Vec<Message> {
+        match std::mem::replace(&mut d.frame, Frame::None) {
             Frame::None => Vec::new(),
-            Frame::Azimuth => self.decode_revolution(d, source),
+            Frame::Azimuth => {
+                d.frame = Frame::Azimuth;
+                self.decode_revolution(d, source)
+            }
             Frame::Index(i) => {
-                let i = *i;
                 let mut out = Vec::new();
                 let mut st = self.scans.remove(&source).unwrap_or_default();
                 if st.frame.is_some_and(|f| f != i) {
@@ -221,7 +224,6 @@ impl Lidar {
                 out
             }
             Frame::Parity(runs) => {
-                let runs = runs.clone();
                 let mut out = Vec::new();
                 let mut st = self.scans.remove(&source).unwrap_or_default();
                 let mut rest = d.cloud;

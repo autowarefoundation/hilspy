@@ -845,6 +845,7 @@ dependencies = [
  "autosar-e2e",
  "blf_asc",
  "can-dbc",
+ "crc",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",

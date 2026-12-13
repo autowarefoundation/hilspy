@@ -9,7 +9,7 @@
 //! and adds a small position correction ("nps adjustment") from a table;
 //! hilspy reports x forward, y left, z up.
 
-use super::packet::{Cloud, Decoded, Encoder, Frame, Points};
+use super::packet::{i16_at, u16_at, u32_at, u64_at, Cloud, Decoded, Encoder, Frame, Points};
 use super::proto::angle_table::Kind as TableKind;
 use super::proto::correction::Kind as CorrKind;
 use super::proto::seyond_layout::Block as BlockKind;
@@ -31,52 +31,15 @@ const FACETS: usize = 4;
 /// Largest UDP payload of an Ethernet frame.
 const MTU_PAYLOAD: usize = 1472;
 
-/// CRC-32C (Castagnoli), reflected, as the SDK's `crc32_do`.
-fn crc32c(parts: &[&[u8]]) -> u32 {
-    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, e) in t.iter_mut().enumerate() {
-            let mut c = i as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 {
-                    0x82F6_3B78 ^ (c >> 1)
-                } else {
-                    c >> 1
-                };
-            }
-            *e = c;
-        }
-        t
-    });
-    let mut crc = 0xFFFF_FFFFu32;
-    for part in parts {
-        for b in *part {
-            crc = table[((crc ^ u32::from(*b)) & 0xFF) as usize] ^ (crc >> 8);
-        }
-    }
-    crc ^ 0xFFFF_FFFF
-}
+/// CRC-32C (Castagnoli), as the SDK's `crc32_do`.
+const CRC32C: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISCSI);
 
 /// The checksum of a packet of `size` bytes: everything but the checksum.
 fn packet_crc(data: &[u8], size: usize) -> u32 {
-    crc32c(&[&data[0..6], &data[10..size]])
-}
-
-fn u16_at(d: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([d[o], d[o + 1]])
-}
-
-fn i16_at(d: &[u8], o: usize) -> i16 {
-    i16::from_le_bytes([d[o], d[o + 1]])
-}
-
-fn u32_at(d: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(d[o..o + 4].try_into().unwrap())
-}
-
-fn u64_at(d: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
+    let mut d = CRC32C.digest();
+    d.update(&data[0..6]);
+    d.update(&data[10..size]);
+    d.finalize()
 }
 
 /// `len` bits from bit `start` of `d` (LSB first), as GCC packs bitfields.
@@ -525,10 +488,9 @@ impl Seyond {
         let entries = (0..n)
             .map(|i| (i16_at(data, start + 4 * i), i16_at(data, start + 4 * i + 2)))
             .collect();
-        self.table = Some(Table {
-            entries,
-            ..t.clone()
-        });
+        if let Some(t) = &mut self.table {
+            t.entries = entries;
+        }
         self.table_packet = Some(data[..size].to_vec());
         Ok(())
     }
@@ -692,6 +654,8 @@ impl Seyond {
                     }
                 }
                 let line = self.line(scan_id, ch, facet);
+                // Direction and correction, shared by the channel's returns.
+                let mut geometry = None;
                 for m in 0..returns {
                     let o = fmt.header + (ch + m * self.channels) * fmt.point;
                     let (radius, intensity) = match self.block {
@@ -720,11 +684,10 @@ impl Seyond {
                     if r < min || r > max {
                         continue;
                     }
-                    let mut p = sdk_xyz(r, h, v);
-                    let a = self.correction.adjust(h, v, line);
-                    for i in 0..3 {
-                        p[i] += a[i];
-                    }
+                    let (dir, a) = *geometry.get_or_insert_with(|| {
+                        (sdk_xyz(1.0, h, v), self.correction.adjust(h, v, line))
+                    });
+                    let p: [f64; 3] = std::array::from_fn(|i| dir[i] * r + a[i]);
                     cloud.x.push(p[2] as f32);
                     cloud.y.push(-p[1] as f32);
                     cloud.z.push(p[0] as f32);
@@ -1295,8 +1258,7 @@ mod tests {
     #[test]
     fn crc32c_matches_the_sdk() {
         // The SDK's table: crc32c of "123456789" is 0xE3069283.
-        assert_eq!(crc32c(&[b"123456789"]), 0xE306_9283);
-        assert_eq!(crc32c(&[b"1234", b"56789"]), 0xE306_9283);
+        assert_eq!(CRC32C.checksum(b"123456789"), 0xE306_9283);
     }
 
     #[test]

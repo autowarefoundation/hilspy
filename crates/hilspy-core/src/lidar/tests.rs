@@ -558,8 +558,8 @@ fn seyond_profiles_embed_a_sensor_table() {
     // The table is served as the sensor served it, and used to decode.
     assert_eq!(unit.angle_table_packet().unwrap(), table);
     assert_eq!(
-        unit.command_info(10.0, 8010).unwrap().table,
-        Some(table.clone())
+        unit.command_info(10.0, 8010).unwrap().table.as_deref(),
+        Some(table.as_slice())
     );
     let pts = fov_points(&unit, 20.0, 2.0);
     let pts = Points::Cartesian {

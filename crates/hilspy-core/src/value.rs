@@ -218,6 +218,28 @@ impl Options {
         }
     }
 
+    /// A 16-bit unsigned integer option (decimal or `0x` hex).
+    pub fn take_u16(&mut self, key: &str) -> Result<Option<u16>> {
+        let bad = |v: &dyn std::fmt::Display| {
+            Error::Config(format!(
+                "option {key}: {v} is not a 16-bit unsigned integer"
+            ))
+        };
+        let n = match self.take(key) {
+            None => return Ok(None),
+            Some(Value::Str(s)) => {
+                let t = s.trim();
+                let parsed = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                    Some(hex) => i64::from_str_radix(hex, 16),
+                    None => t.parse(),
+                };
+                parsed.map_err(|_| bad(&format!("{s:?}")))?
+            }
+            Some(v) => v.as_i64().ok_or_else(|| bad(&v))?,
+        };
+        u16::try_from(n).map(Some).map_err(|_| bad(&n))
+    }
+
     /// Fail on options nobody consumed.
     pub fn finish(self, owner: &str) -> Result<()> {
         if self.values.is_empty() {

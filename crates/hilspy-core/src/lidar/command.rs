@@ -8,7 +8,7 @@
 //! does, so the SDK reads a simulated sensor's packets as a real one's.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -20,7 +20,7 @@ use crate::error::{Error, Result};
 #[derive(Clone, Debug)]
 pub struct SensorInfo {
     /// The angle table packet (COMPACT models).
-    pub table: Option<Vec<u8>>,
+    pub table: Option<Arc<[u8]>>,
     pub frame_rate: f64,
     /// The UDP port data packets go to.
     pub data_port: u16,
@@ -42,12 +42,8 @@ impl CommandServer {
     /// Listen on `addr` (`HOST:PORT`; port 0 picks one).
     pub fn start(addr: &str, info: SensorInfo) -> Result<Self> {
         let bad = |e: String| Error::Config(format!("Seyond command server {addr}: {e}"));
-        let at = addr
-            .to_socket_addrs()
-            .map_err(|e| bad(e.to_string()))?
-            .next()
-            .ok_or_else(|| bad("no address".into()))?;
-        let listener = TcpListener::bind(at).map_err(|e| bad(e.to_string()))?;
+        let listener =
+            TcpListener::bind(crate::transport::resolve(addr)?).map_err(|e| bad(e.to_string()))?;
         let addr = listener.local_addr().map_err(|e| bad(e.to_string()))?;
         let stop = Arc::new(AtomicBool::new(false));
         let port = Arc::new(AtomicU16::new(info.data_port));
@@ -98,8 +94,9 @@ impl Drop for CommandServer {
 }
 
 /// The body and status of a `/command/?QUERY` request.
-fn answer(query: &str, info: &SensorInfo, port: &AtomicU16, peer: IpAddr) -> (u16, Vec<u8>) {
-    let text = |s: String| (200, s.into_bytes());
+fn answer(query: &str, info: &SensorInfo, port: &AtomicU16, peer: IpAddr) -> (u16, Arc<[u8]>) {
+    let text = |s: String| (200, Arc::from(s.into_bytes()));
+    let none = || (404, Arc::from(Vec::new()));
     if let Some(set) = query.strip_prefix("set_") {
         // set_udp_ports_ip=DATA,MESSAGE,STATUS: where to send packets.
         if let Some(v) = set.strip_prefix("udp_ports_ip=") {
@@ -111,13 +108,13 @@ fn answer(query: &str, info: &SensorInfo, port: &AtomicU16, peer: IpAddr) -> (u1
         return text(String::new());
     }
     let Some(name) = query.strip_prefix("get_") else {
-        return (404, Vec::new());
+        return none();
     };
     let name = name.split('=').next().unwrap_or_default();
     match name {
         "anglehv_table" => match &info.table {
             Some(t) => (200, t.clone()),
-            None => (404, Vec::new()),
+            None => none(),
         },
         "sw_version" | "fw_version" => text(format!("hilspy-{}", env!("CARGO_PKG_VERSION"))),
         "command_line" => text("hilspy".into()),
@@ -132,7 +129,7 @@ fn answer(query: &str, info: &SensorInfo, port: &AtomicU16, peer: IpAddr) -> (u1
         }
         // Normal work mode, its previous mode, status normal.
         "mode_status" => text("3,3,2,0".into()),
-        _ => (404, Vec::new()),
+        _ => none(),
     }
 }
 
@@ -154,7 +151,7 @@ fn serve(mut c: TcpStream, info: &SensorInfo, port: &AtomicU16) -> std::io::Resu
     let (method, path) = (parts.next(), parts.next().unwrap_or_default());
     let (status, body) = match (method, path.split_once('?')) {
         (Some("GET"), Some(("/command/" | "/command", query))) => answer(query, info, port, peer),
-        _ => (404, Vec::new()),
+        _ => (404, Arc::from(Vec::new())),
     };
     let reason = if status == 200 { "OK" } else { "Not Found" };
     let head = format!(
@@ -195,7 +192,7 @@ mod tests {
         let s = CommandServer::start(
             "127.0.0.1:0",
             SensorInfo {
-                table: Some(vec![1, 2, 0, 3]),
+                table: Some(Arc::from(vec![1, 2, 0, 3])),
                 frame_rate: 10.0,
                 data_port: 8010,
                 model: "f".into(),

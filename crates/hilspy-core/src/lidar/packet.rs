@@ -97,12 +97,20 @@ pub enum Frame {
     None,
 }
 
-fn u16_at(d: &[u8], o: usize) -> u16 {
+pub(super) fn u16_at(d: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([d[o], d[o + 1]])
 }
 
-fn u32_at(d: &[u8], o: usize) -> u32 {
+pub(super) fn i16_at(d: &[u8], o: usize) -> i16 {
+    i16::from_le_bytes([d[o], d[o + 1]])
+}
+
+pub(super) fn u32_at(d: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
+}
+
+pub(super) fn u64_at(d: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
 }
 
 impl Blocks {

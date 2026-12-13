@@ -22,8 +22,7 @@ fn run(args: &[String]) -> Result<String, String> {
     let [model, table, out, rest @ ..] = args else {
         return Err("usage: seyond_profile MODEL TABLE OUT [NAME]".into());
     };
-    let base = lidar::find(model, &[]).map_err(|e| e.to_string())?;
-    let mut p = base.clone();
+    let mut p = lidar::find(model, &[]).map_err(|e| e.to_string())?.clone();
     if let Some(name) = rest.first() {
         p.name = name.clone();
         p.aliases.clear();

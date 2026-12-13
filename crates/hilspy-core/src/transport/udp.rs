@@ -6,12 +6,12 @@
 //! * `udp://addr:port?listen` binds `addr:port` and sends to the last peer
 //!   that sent to it (or to `?peer=host:port` before then).
 
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::Transport;
+use super::{resolve, Transport};
 use crate::error::{Error, Result};
 use crate::message::{now_timestamp, Packet};
 use crate::url::Endpoint;
@@ -23,13 +23,6 @@ pub(crate) struct Udp {
     peer: Mutex<Option<SocketAddr>>,
     listen: bool,
     closed: AtomicBool,
-}
-
-fn resolve(addr: &str) -> Result<SocketAddr> {
-    addr.to_socket_addrs()
-        .map_err(|e| Error::Config(format!("cannot resolve {addr:?}: {e}")))?
-        .next()
-        .ok_or_else(|| Error::Config(format!("{addr:?} resolves to no address")))
 }
 
 impl Udp {
