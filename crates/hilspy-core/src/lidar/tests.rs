@@ -536,6 +536,49 @@ fn cepton_frames_are_parity_runs() {
 }
 
 #[test]
+fn cepton_sparse_frames_keep_their_timing_and_boundary() {
+    let m = model("vista_x90");
+    let mut enc = Encoder::new(&m, None, None).unwrap();
+    let decode = |packets: &[crate::Packet]| {
+        let mut runs = Vec::new();
+        let mut time = Vec::new();
+        for p in packets {
+            let d = m.decode(&p.data, None).unwrap();
+            let Frame::Parity(r) = d.frame else { panic!() };
+            runs.extend(r.into_iter().map(|x| x.1));
+            time.extend(d.cloud.time);
+        }
+        runs.dedup();
+        (runs, time)
+    };
+    // 100 points over a 100 ms frame: 1 ms apart, more than a time delta holds.
+    let input = fov_points(&m, 15.0, 1.0);
+    let k = input.0.len() / 100;
+    let pick = |v: &[f64]| v.iter().step_by(k).take(100).copied().collect::<Vec<_>>();
+    let pts = Points::Cartesian {
+        x: pick(&input.0),
+        y: pick(&input.1),
+        z: pick(&input.2),
+    };
+    let (runs, time) = decode(&enc.encode(&m, &pts, None, 2.0).unwrap());
+    assert_eq!(time.len(), 100);
+    let span = (time[99] - time[0]) as f64 * 1e-9;
+    assert!((span - 0.099).abs() < 1e-5, "{span}");
+    assert_eq!(runs, [false, true]);
+    // A frame of one point, or none, still has both parities.
+    for n in [0, 1] {
+        let pts = Points::Cartesian {
+            x: vec![10.0; n],
+            y: vec![0.0; n],
+            z: vec![0.0; n],
+        };
+        let (runs, time) = decode(&enc.encode(&m, &pts, None, 2.0).unwrap());
+        assert_eq!(runs, [false, true]);
+        assert_eq!(time.len(), n);
+    }
+}
+
+#[test]
 fn seyond_profiles_embed_a_sensor_table() {
     let nominal = model("robin_e1x");
     // A sensor's own table: the nominal one, every entry moved.

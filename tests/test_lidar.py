@@ -310,3 +310,25 @@ def test_seyond_command_api(mem: str, free_port: int, tmp_path: Path) -> None:
         hilspy.open(mem, "lidar:vlp16", http=f"127.0.0.1:{free_port}")
     with pytest.raises(hilspy.Error, match="needs option http"):
         hilspy.open(mem, "lidar:falcon_k1", data_port=9000)
+
+
+def test_sparse_cepton_scans(mem: str) -> None:
+    with (
+        hilspy.open(mem, "lidar:vista_x90", pace=False) as tx,
+        hilspy.open(mem, "lidar:vista_x90") as rx,
+    ):
+        # One point a frame: each frame still ends the one before it.
+        for t in (1.0, 1.1, 1.2):
+            tx.send("scan", {"x": [10.0], "y": [0.0], "z": [0.0], "timestamp": t})
+        scans = [rx.recv(timeout=1), rx.recv(timeout=1)]
+        assert [len(s["x"]) for s in scans if s is not None] == [1, 1]
+        # Points far apart in time keep their times (a delta holds 255 us).
+        n = 50
+        az = np.radians(np.linspace(-30, 30, n))
+        tx.send("scan", {"x": 10 * np.cos(az), "y": -10 * np.sin(az), "z": np.zeros(n)})
+        tx.send("scan", {"x": [10.0], "y": [0.0], "z": [0.0]})
+        tx.send("scan", {"x": [10.0], "y": [0.0], "z": [0.0]})
+        drained = [rx.recv(timeout=1) for _ in range(2)]
+        sparse = drained[-1]
+        assert sparse is not None and len(sparse["x"]) == n
+        assert sparse["time"][-1] == pytest.approx(0.1 * (n - 1) / n, abs=1e-5)

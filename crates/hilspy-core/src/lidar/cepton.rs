@@ -178,8 +178,8 @@ impl Cepton {
         let (min, max) = (p.min_range, p.max_range);
         let (el0, el1) = (p.elevation_start, p.elevation_end);
         let fits = |v: f64, lo: f64, hi: f64| (lo..=hi).contains(&v);
-        // (azimuth, x, y, z raw, reflectivity, channel)
-        let mut kept: Vec<(f64, i16, u16, i16, u8, u8)> = Vec::with_capacity(x.len());
+        // (azimuth, x, y, z raw, reflectivity, channel, flags)
+        let mut kept: Vec<(f64, i16, u16, i16, u8, u8, u8)> = Vec::with_capacity(x.len());
         for i in 0..x.len() {
             let (px, py, pz) = (x[i], y[i], z[i]);
             let d = (px * px + py * py + pz * pz).sqrt();
@@ -215,35 +215,42 @@ impl Cepton {
                 zr as i16,
                 refl,
                 band.min(self.channels - 1) as u8,
+                0,
             ));
         }
         // Left to right; the first half of a frame has parity 0, the rest 1.
         kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // A frame needs both parities to end: pad a frame of under two
+        // points with no-return records.
+        while kept.len() < 2 {
+            kept.push((0.0, 0, 0, 0, 0, 0, NO_RETURN));
+        }
         let n = kept.len();
         let period = 60.0 / enc.rpm;
-        let time_us =
-            |i: usize| ((timestamp + period * i as f64 / n.max(1) as f64) * 1e6).round() as i64;
-        let mut packets = Vec::with_capacity(n.div_ceil(self.points_per_packet));
-        for (pi, chunk) in kept.chunks(self.points_per_packet).enumerate() {
-            let first = pi * self.points_per_packet;
-            let t0 = time_us(first);
-            let mut d = vec![0u8; HEADER + chunk.len() * POINT];
+        let time_us = |i: usize| ((timestamp + period * i as f64 / n as f64) * 1e6).round() as i64;
+        let mut packets = Vec::new();
+        let mut i = 0;
+        while i < n {
+            // A packet ends when full or when the next point is more than a
+            // time delta (one byte of microseconds) after the last.
+            let t0 = time_us(i);
+            let mut times = vec![t0];
+            while times.len() < self.points_per_packet
+                && i + times.len() < n
+                && time_us(i + times.len()) - times[times.len() - 1] <= 255
+            {
+                times.push(time_us(i + times.len()));
+            }
+            let mut d = vec![0u8; HEADER + times.len() * POINT];
             d[0..4].copy_from_slice(MAGIC);
             d[5] = HEADER as u8;
             d[8..16].copy_from_slice(&t0.to_le_bytes());
             d[17] = POINT as u8;
-            d[18..20].copy_from_slice(&(chunk.len() as u16).to_le_bytes());
+            d[18..20].copy_from_slice(&(times.len() as u16).to_le_bytes());
             d[20..24].copy_from_slice(&enc.sequence.to_le_bytes());
             enc.sequence = enc.sequence.wrapping_add(1);
-            let mut t = t0;
-            for (j, k) in chunk.iter().enumerate() {
-                let i = first + j;
-                let rel = if j == 0 {
-                    0
-                } else {
-                    (time_us(i) - t).clamp(0, 255)
-                };
-                t += rel;
+            for (j, k) in kept[i..i + times.len()].iter().enumerate() {
+                let rel = if j == 0 { 0 } else { times[j] - times[j - 1] };
                 let o = HEADER + j * POINT;
                 d[o..o + 2].copy_from_slice(&k.1.to_le_bytes());
                 d[o + 2..o + 4].copy_from_slice(&k.2.to_le_bytes());
@@ -251,8 +258,9 @@ impl Cepton {
                 d[o + 6] = k.4;
                 d[o + 7] = rel as u8;
                 d[o + 8] = k.5;
-                d[o + 9] = if 2 * i >= n { PARITY } else { 0 };
+                d[o + 9] = k.6 | if 2 * (i + j) >= n { PARITY } else { 0 };
             }
+            i += times.len();
             packets.push(Packet {
                 data: d,
                 timestamp: Some(t0 as f64 * 1e-6),
