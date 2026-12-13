@@ -32,7 +32,9 @@ fn grid(m: &Model, columns: &[f64]) -> (Points, Vec<(u16, f64, f64)>) {
 fn decode_all(m: &Model, packets: &[crate::Packet]) -> Cloud {
     let mut cloud = Cloud::default();
     for p in packets {
-        assert_eq!(p.data.len(), m.packet_size());
+        if m.rotating() {
+            assert_eq!(p.data.len(), m.packet_size());
+        }
         let mut d = m.decode(&p.data, p.timestamp).unwrap();
         cloud.append(&mut d.cloud);
     }
@@ -42,6 +44,9 @@ fn decode_all(m: &Model, packets: &[crate::Packet]) -> Cloud {
 #[test]
 fn every_profile_round_trips() {
     for name in names() {
+        if !model(&name).rotating() {
+            continue;
+        }
         let m = model(&name);
         let mut enc = Encoder::new(&m, None, None).unwrap();
         let (_, _, step, _) = enc.columns(&m).unwrap();
@@ -68,7 +73,10 @@ fn every_profile_round_trips() {
             // Azimuths are quantized to the packet's resolution; a firing
             // sharing a block (VLP-16) is interpolated.
             assert!(da.abs() < 0.02, "{name}: azimuth {} vs {}", g.1, w.1);
-            assert!((f64::from(g.2) - w.2).abs() <= m.distance_unit, "{name}");
+            assert!(
+                (f64::from(g.2) - w.2).abs() <= m.blocks().unwrap().distance_unit,
+                "{name}"
+            );
         }
         // Firing times follow the encoded scan start.
         let first = *cloud.time.iter().min().unwrap() as f64 * 1e-9;
@@ -273,12 +281,354 @@ fn names_and_aliases() {
 
 #[test]
 fn invalid_profiles_are_rejected() {
-    let mut p = defaults()[0].clone();
+    let mut p = find("vlp16", &[]).unwrap().clone();
     p.channels.pop();
     let p: &'static Profile = Box::leak(Box::new(p));
     assert!(Model::new(p).unwrap_err().to_string().contains("channels"));
-    let mut p = defaults()[0].clone();
-    p.layout.as_mut().unwrap().packet_size = 100;
+    let mut p = find("vlp16", &[]).unwrap().clone();
+    let Some(proto::profile::Format::Layout(l)) = p.format.as_mut() else {
+        panic!("{} has no block layout", p.name)
+    };
+    l.packet_size = 100;
     let p: &'static Profile = Box::leak(Box::new(p));
     assert!(Model::new(p).unwrap_err().to_string().contains("after the"));
+}
+
+/// Points on a grid over a scanning sensor's field of view, `d` metres away
+/// (plus a little by column), in hilspy's frame.
+fn fov_points(m: &Model, d: f64, step: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let p = m.profile;
+    let (mut x, mut y, mut z) = (Vec::new(), Vec::new(), Vec::new());
+    let mut az = p.azimuth_start + step / 2.0;
+    let mut k = 0;
+    while az < p.azimuth_end {
+        let mut el = p.elevation_start + step / 2.0;
+        while el < p.elevation_end {
+            let r = d + (k % 7) as f64 * 0.37;
+            let (a, e) = (az.to_radians(), el.to_radians());
+            x.push(r * e.cos() * a.cos());
+            y.push(-r * e.cos() * a.sin());
+            z.push(r * e.sin());
+            el += step;
+        }
+        az += step;
+        k += 1;
+    }
+    (x, y, z)
+}
+
+/// Every decoded point lies within `tol` metres of an input point, and
+/// `share` of the input points come back.
+fn check_near(
+    name: &str,
+    input: &(Vec<f64>, Vec<f64>, Vec<f64>),
+    cloud: &Cloud,
+    tol: f64,
+    share: f64,
+) {
+    let n = input.0.len();
+    let mut hit = vec![false; n];
+    for i in 0..cloud.len() {
+        let (px, py, pz) = (
+            f64::from(cloud.x[i]),
+            f64::from(cloud.y[i]),
+            f64::from(cloud.z[i]),
+        );
+        let (best, j) = (0..n)
+            .map(|j| {
+                let d = (input.0[j] - px).powi(2)
+                    + (input.1[j] - py).powi(2)
+                    + (input.2[j] - pz).powi(2);
+                (d.sqrt(), j)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        assert!(
+            best < tol,
+            "{name}: point {i} ({px}, {py}, {pz}) is {best} m from the input"
+        );
+        hit[j] = true;
+    }
+    let back = hit.iter().filter(|h| **h).count() as f64 / n as f64;
+    assert!(back >= share, "{name}: {back} of the input came back");
+}
+
+#[test]
+fn scanning_profiles_round_trip() {
+    for name in names() {
+        let m = model(&name);
+        if m.rotating() {
+            continue;
+        }
+        let compact = matches!(&m.kind, Kind::Seyond(s) if s.channels == 8);
+        // Sparse enough that each point has its own cell or slot.
+        let step = if name == "hummingbird_d1" { 3.0 } else { 1.5 };
+        let input = fov_points(&m, 20.0, step);
+        let mut enc = Encoder::new(&m, None, None).unwrap();
+        let t0 = 1_760_000_000.5;
+        let packets = enc
+            .encode(
+                &m,
+                &Points::Cartesian {
+                    x: input.0.clone(),
+                    y: input.1.clone(),
+                    z: input.2.clone(),
+                },
+                Some(&[77.0]),
+                t0,
+            )
+            .unwrap();
+        assert!(
+            packets.iter().all(|p| p.data.len() <= m.packet_size()),
+            "{name}"
+        );
+        let cloud = decode_all(&m, &packets);
+        // Seyond INNO/EN and Cepton keep each point's direction; COMPACT
+        // blocks aim at the angle table's nearest slot.
+        let tol = if compact {
+            20.0 * (step / 2.0).to_radians()
+        } else {
+            0.02
+        };
+        check_near(&name, &input, &cloud, tol, if compact { 0.5 } else { 0.99 });
+        assert!(cloud.intensity.iter().all(|i| *i == 77), "{name}");
+        let (lo, hi) = (
+            *cloud.time.iter().min().unwrap(),
+            *cloud.time.iter().max().unwrap(),
+        );
+        let t0n = (t0 * 1e9) as i64;
+        assert!(
+            lo >= t0n - 1_000 && hi < t0n + 100_000_000,
+            "{name}: times {lo}..{hi}"
+        );
+        // Frames: Seyond packets carry the frame index, Cepton the parity.
+        let d = m.decode(&packets[0].data, None).unwrap();
+        match d.frame {
+            Frame::Index(0) => assert!(matches!(m.kind, Kind::Seyond(_)), "{name}"),
+            Frame::Parity(ref runs) => assert_eq!(runs[0], (0, false), "{name}"),
+            ref f => panic!("{name}: {f:?}"),
+        }
+        let again = enc
+            .encode(
+                &m,
+                &Points::Cartesian {
+                    x: input.0.clone(),
+                    y: input.1.clone(),
+                    z: input.2.clone(),
+                },
+                None,
+                t0 + 0.1,
+            )
+            .unwrap();
+        if let Frame::Index(i) = m.decode(&again[0].data, None).unwrap().frame {
+            assert_eq!(i, 1, "{name}");
+        }
+        assert!(Encoder::new(&m, None, None)
+            .unwrap()
+            .encode(
+                &m,
+                &Points::Polar {
+                    distance: vec![1.0],
+                    azimuth: vec![0.0],
+                    channel: vec![0.0]
+                },
+                None,
+                t0
+            )
+            .is_err());
+    }
+}
+
+#[test]
+fn seyond_points_keep_their_exact_direction() {
+    // INNO and EN blocks carry each channel's angles: after the SDK's
+    // position correction, a point comes back within quantization.
+    for name in ["falcon_k1", "falcon_k2", "robin_w"] {
+        let m = model(name);
+        let input = fov_points(&m, 3.0, 0.7);
+        let mut enc = Encoder::new(&m, Some(600.0), None).unwrap();
+        let packets = enc
+            .encode(
+                &m,
+                &Points::Cartesian {
+                    x: input.0.clone(),
+                    y: input.1.clone(),
+                    z: input.2.clone(),
+                },
+                None,
+                10.0,
+            )
+            .unwrap();
+        let cloud = decode_all(&m, &packets);
+        check_near(name, &input, &cloud, 0.004, 0.99);
+    }
+}
+
+#[test]
+fn seyond_packets_are_checked() {
+    let m = model("falcon_k2");
+    let input = fov_points(&m, 10.0, 2.0);
+    let mut enc = Encoder::new(&m, None, None).unwrap();
+    let packets = enc
+        .encode(
+            &m,
+            &Points::Cartesian {
+                x: input.0,
+                y: input.1,
+                z: input.2,
+            },
+            None,
+            1.0,
+        )
+        .unwrap();
+    let mut data = packets[0].data.clone();
+    assert!(m.decode(&data, None).is_ok());
+    data[100] ^= 1;
+    assert!(m
+        .decode(&data, None)
+        .unwrap_err()
+        .to_string()
+        .contains("checksum"));
+    // A status packet (magic 0x186B) and an angle table hold no points.
+    let mut status = vec![0u8; 64];
+    status[0..2].copy_from_slice(&0x186Bu16.to_le_bytes());
+    assert_eq!(m.decode(&status, None).unwrap().frame, Frame::None);
+    let e1x = model("robin_e1x");
+    let table = e1x.angle_table_packet().unwrap();
+    assert_eq!(e1x.decode(&table, None).unwrap().frame, Frame::None);
+    // A table round-trips and replaces the nominal one.
+    let mut other = model("robin_e1x");
+    other.set_angle_table(&table).unwrap();
+    assert_eq!(other.angle_table_packet().unwrap(), table);
+    assert!(other.set_angle_table(&table[..100]).is_err());
+    assert!(model("falcon_k1").set_angle_table(&table).is_err());
+    assert!(model("hummingbird_d1")
+        .set_angle_table(&table)
+        .unwrap_err()
+        .to_string()
+        .contains("item type"));
+}
+
+#[test]
+fn cepton_frames_are_parity_runs() {
+    let m = model("vista_x90");
+    let input = fov_points(&m, 15.0, 1.0);
+    let mut enc = Encoder::new(&m, None, None).unwrap();
+    let pts = Points::Cartesian {
+        x: input.0.clone(),
+        y: input.1.clone(),
+        z: input.2.clone(),
+    };
+    let packets = enc.encode(&m, &pts, None, 2.0).unwrap();
+    let runs: Vec<bool> = packets
+        .iter()
+        .flat_map(|p| match m.decode(&p.data, None).unwrap().frame {
+            Frame::Parity(r) => r.into_iter().map(|x| x.1).collect::<Vec<_>>(),
+            f => panic!("{f:?}"),
+        })
+        .collect();
+    assert!(!runs[0] && *runs.last().unwrap());
+    assert_eq!(runs.windows(2).filter(|w| w[0] != w[1]).count(), 1);
+    let d = m.decode(&packets[0].data, None).unwrap();
+    assert_eq!(d.sequence, Some(0));
+    assert!(m.decode(b"INFZ....", None).unwrap().frame == Frame::None);
+    assert!(m.decode(b"\x01\x02\x03", None).is_err());
+}
+
+#[test]
+fn cepton_sparse_frames_keep_their_timing_and_boundary() {
+    let m = model("vista_x90");
+    let mut enc = Encoder::new(&m, None, None).unwrap();
+    let decode = |packets: &[crate::Packet]| {
+        let mut runs = Vec::new();
+        let mut time = Vec::new();
+        for p in packets {
+            let d = m.decode(&p.data, None).unwrap();
+            let Frame::Parity(r) = d.frame else { panic!() };
+            runs.extend(r.into_iter().map(|x| x.1));
+            time.extend(d.cloud.time);
+        }
+        runs.dedup();
+        (runs, time)
+    };
+    // 100 points over a 100 ms frame: 1 ms apart, more than a time delta holds.
+    let input = fov_points(&m, 15.0, 1.0);
+    let k = input.0.len() / 100;
+    let pick = |v: &[f64]| v.iter().step_by(k).take(100).copied().collect::<Vec<_>>();
+    let pts = Points::Cartesian {
+        x: pick(&input.0),
+        y: pick(&input.1),
+        z: pick(&input.2),
+    };
+    let (runs, time) = decode(&enc.encode(&m, &pts, None, 2.0).unwrap());
+    assert_eq!(time.len(), 100);
+    let span = (time[99] - time[0]) as f64 * 1e-9;
+    assert!((span - 0.099).abs() < 1e-5, "{span}");
+    assert_eq!(runs, [false, true]);
+    // A frame of one point, or none, still has both parities.
+    for n in [0, 1] {
+        let pts = Points::Cartesian {
+            x: vec![10.0; n],
+            y: vec![0.0; n],
+            z: vec![0.0; n],
+        };
+        let (runs, time) = decode(&enc.encode(&m, &pts, None, 2.0).unwrap());
+        assert_eq!(runs, [false, true]);
+        assert_eq!(time.len(), n);
+    }
+}
+
+#[test]
+fn seyond_profiles_embed_a_sensor_table() {
+    let nominal = model("robin_e1x");
+    // A sensor's own table: the nominal one, every entry moved.
+    let mut table = nominal.angle_table_packet().unwrap();
+    let size = table.len();
+    for o in (80..size - 512).step_by(4) {
+        let v = i16::from_le_bytes([table[o], table[o + 1]]) + 7;
+        table[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    seyond::finish(&mut table, size);
+    let with = |t: Vec<u8>| {
+        let mut p = find("robin_e1x", &[]).unwrap().clone();
+        let Some(Format::Seyond(l)) = &mut p.format else {
+            unreachable!()
+        };
+        l.angle_table.as_mut().unwrap().table = t;
+        Model::new(Box::leak(Box::new(p)))
+    };
+    let unit = with(table.clone()).unwrap();
+    // The table is served as the sensor served it, and used to decode.
+    assert_eq!(unit.angle_table_packet().unwrap(), table);
+    assert_eq!(
+        unit.command_info(10.0, 8010).unwrap().table.as_deref(),
+        Some(table.as_slice())
+    );
+    let pts = fov_points(&unit, 20.0, 2.0);
+    let pts = Points::Cartesian {
+        x: pts.0,
+        y: pts.1,
+        z: pts.2,
+    };
+    let packets = Encoder::new(&unit, None, None)
+        .unwrap()
+        .encode(&unit, &pts, None, 1.0)
+        .unwrap();
+    let z = |m: &Model| m.decode(&packets[0].data, None).unwrap().cloud.z;
+    assert_ne!(z(&unit), z(&nominal));
+    // A table that is not the sensor's is refused.
+    let mut bad = table.clone();
+    bad[100] ^= 1;
+    assert!(with(bad)
+        .unwrap_err()
+        .to_string()
+        .contains("angle_table.table"));
+    assert!(with(model("hummingbird_d1").angle_table_packet().unwrap()).is_err());
+    // Falcon models answer get_model with the SDK's letter.
+    assert_eq!(model("falcon_k2").command_info(10.0, 1).unwrap().model, "f");
+    assert_eq!(
+        model("robin_w").command_info(10.0, 1).unwrap().model,
+        "Robin-W"
+    );
+    assert!(model("vlp16").command_info(10.0, 1).is_none());
 }

@@ -1,7 +1,7 @@
 //! Decoding data packets into points and encoding points into packets.
 
 use super::proto::ReturnMode;
-use super::{key, Model, TimeSpec};
+use super::{key, Blocks, Kind, Model, TimeSpec};
 use crate::error::{Error, Result};
 use crate::message::{now_timestamp, Packet};
 use crate::time;
@@ -75,19 +75,45 @@ pub struct Decoded {
     pub cloud: Cloud,
     /// For each firing group in packet order: the index of its first point,
     /// its azimuth (degrees, without channel offsets) and firing time
-    /// (nanoseconds since the Unix epoch).
+    /// (nanoseconds since the Unix epoch). Scanning sensors have one group
+    /// per packet (azimuth NaN).
     pub groups: Vec<(usize, f64, i64)>,
+    /// Where the packet's scans (revolutions or frames) begin.
+    pub frame: Frame,
 }
 
-fn u16_at(d: &[u8], o: usize) -> u16 {
+/// What tells a decoded packet's scans apart.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Frame {
+    /// A rotating sensor: a revolution ends where the azimuth of the groups
+    /// passes a phase.
+    Azimuth,
+    /// The packet belongs to frame `.0` (Seyond).
+    Index(u64),
+    /// Runs of points (index of the first, frame parity): a frame is a run
+    /// of parity false followed by one of parity true (Cepton).
+    Parity(Vec<(usize, bool)>),
+    /// The packet holds no points (a status or message packet).
+    None,
+}
+
+pub(super) fn u16_at(d: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([d[o], d[o + 1]])
 }
 
-fn u32_at(d: &[u8], o: usize) -> u32 {
+pub(super) fn i16_at(d: &[u8], o: usize) -> i16 {
+    i16::from_le_bytes([d[o], d[o + 1]])
+}
+
+pub(super) fn u32_at(d: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
 }
 
-impl Model {
+pub(super) fn u64_at(d: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
+}
+
+impl Blocks {
     fn block_azimuth(&self, data: &[u8], base: usize) -> f64 {
         let coarse = u16_at(data, base + self.azimuth_offset);
         let raw = match self.fine_azimuth_offset {
@@ -154,7 +180,7 @@ impl Model {
         }
     }
 
-    fn write_time(&self, data: &mut [u8], t: f64) -> Result<()> {
+    fn write_time(&self, name: &str, data: &mut [u8], t: f64) -> Result<()> {
         let mut secs = t.floor() as i64;
         let mut us = ((t - t.floor()) * 1e6).round() as u32;
         if us >= 1_000_000 {
@@ -172,7 +198,7 @@ impl Model {
                 let year = u8::try_from(y - year_base).map_err(|_| {
                     Error::encode(format!(
                         "{}: year {y} does not fit the packet (base {year_base})",
-                        self.name()
+                        name
                     ))
                 })?;
                 data[o..o + 6].copy_from_slice(&[year, mo, d, h, mi, s]);
@@ -182,9 +208,7 @@ impl Model {
                 let s = u64::try_from(secs)
                     .ok()
                     .filter(|s| *s < 1 << 40)
-                    .ok_or_else(|| {
-                        Error::encode(format!("{}: time {t} out of range", self.name()))
-                    })?;
+                    .ok_or_else(|| Error::encode(format!("{}: time {t} out of range", name)))?;
                 data[o] = 0;
                 data[o + 1..o + 6].copy_from_slice(&s.to_be_bytes()[3..]);
                 data[micros..micros + 4].copy_from_slice(&us.to_le_bytes());
@@ -196,19 +220,30 @@ impl Model {
         }
         Ok(())
     }
+}
 
+impl Model {
     /// Decode a data packet. `received` (reception time) dates packets
     /// without a full timestamp; it defaults to now.
     pub fn decode(&self, data: &[u8], received: Option<f64>) -> Result<Decoded> {
+        match &self.kind {
+            Kind::Blocks(b) => self.decode_blocks(b, data, received),
+            Kind::Seyond(s) => s.decode(self, data, received),
+            Kind::Cepton(c) => c.decode(self, data, received),
+        }
+    }
+
+    /// Decode a rotating sensor's data packet.
+    fn decode_blocks(&self, b: &Blocks, data: &[u8], received: Option<f64>) -> Result<Decoded> {
         let name = self.name();
-        if data.len() < self.min_len {
+        if data.len() < b.min_len {
             return Err(Error::decode(format!(
                 "a {}-byte packet is not a {name} data packet (at least {} bytes)",
                 data.len(),
-                self.min_len
+                b.min_len
             )));
         }
-        for (o, v, verify) in &self.constants {
+        for (o, v, verify) in &b.constants {
             if *verify && &data[*o..o + v.len()] != *v {
                 return Err(Error::decode(format!(
                     "not a {name} data packet: bytes {o}.. are {:02x?}, not {:02x?}",
@@ -218,7 +253,7 @@ impl Model {
             }
         }
         let modes = &self.profile.return_modes;
-        let return_mode = match self.return_mode_offset {
+        let return_mode = match b.return_mode_offset {
             None => &modes[0],
             Some(o) => modes
                 .iter()
@@ -236,28 +271,28 @@ impl Model {
                 })?,
         };
         let returns = return_mode.returns.len();
-        let per_group = self.banks * returns;
-        if self.block_count % per_group != 0 {
+        let per_group = b.banks * returns;
+        if b.block_count % per_group != 0 {
             return Err(Error::decode(format!(
                 "{name}: {} blocks do not hold whole firings of {returns} returns",
-                self.block_count
+                b.block_count
             )));
         }
-        let groups = self.block_count / per_group;
-        let fpb = self.firings_per_block;
+        let groups = b.block_count / per_group;
+        let fpb = b.firings_per_block;
         let firings = (groups * fpb) as i64;
         let received = (received.unwrap_or_else(now_timestamp) * 1e9).round() as i64;
-        let timestamp = self.packet_time(data, received);
-        let rpm = self
+        let timestamp = b.packet_time(data, received);
+        let rpm = b
             .motor_speed_offset
             .map(|o| u16_at(data, o))
             .filter(|r| *r > 0);
-        let period = self.period_ns as f64 * 1e-9;
+        let period = b.period_ns as f64 * 1e-9;
         let default_step = 6.0 * rpm.map_or(self.profile.rpm, f64::from) * period * fpb as f64;
         let azimuths: Vec<f64> = (0..groups)
             .map(|g| {
-                let base = self.blocks_offset + g * per_group * self.block_size;
-                self.block_azimuth(data, base)
+                let base = b.blocks_offset + g * per_group * b.block_size;
+                b.block_azimuth(data, base)
             })
             .collect();
         // Azimuth advance from one group to the next, for firings that share
@@ -276,9 +311,8 @@ impl Model {
                 default_step
             }
         };
-        let first = if self.from_end { firings - 1 } else { 0 };
-        let firing_time =
-            |i: usize| timestamp + self.offset_ns + self.period_ns * (i as i64 - first);
+        let first = if b.from_end { firings - 1 } else { 0 };
+        let firing_time = |i: usize| timestamp + b.offset_ns + b.period_ns * (i as i64 - first);
         let (min, max) = (self.profile.min_range, self.profile.max_range);
         let mut cloud = Cloud::default();
         let mut group_starts = Vec::with_capacity(groups);
@@ -286,30 +320,27 @@ impl Model {
             group_starts.push((cloud.len(), azimuth, firing_time(g * fpb)));
             let advance = step(g) / fpb as f64;
             for r in 0..returns {
-                for bank in 0..self.banks {
-                    let base = self.blocks_offset
-                        + (g * per_group + r * self.banks + bank) * self.block_size;
-                    if !self.flags.is_empty()
-                        && u16_at(data, base) != self.flags[bank % self.flags.len()]
-                    {
+                for bank in 0..b.banks {
+                    let base =
+                        b.blocks_offset + (g * per_group + r * b.banks + bank) * b.block_size;
+                    if !b.flags.is_empty() && u16_at(data, base) != b.flags[bank % b.flags.len()] {
                         continue;
                     }
                     for f in 0..fpb {
                         let az = azimuth + advance * f as f64;
                         let t = firing_time(g * fpb + f);
-                        for u in 0..self.units_per_firing {
-                            let o = base
-                                + self.units_offset
-                                + (f * self.units_per_firing + u) * self.unit_size;
+                        for u in 0..b.units_per_firing {
+                            let o =
+                                base + b.units_offset + (f * b.units_per_firing + u) * b.unit_size;
                             let raw = u16_at(data, o);
                             if raw == 0 {
                                 continue;
                             }
-                            let d = f64::from(raw) * self.distance_unit;
+                            let d = f64::from(raw) * b.distance_unit;
                             if d < min || d > max {
                                 continue;
                             }
-                            let c = bank * self.units_per_firing + u;
+                            let c = bank * b.units_per_firing + u;
                             let ch = &self.channels[c];
                             let a = (az + ch.azimuth_offset).rem_euclid(360.0);
                             let (sin_a, cos_a) = a.to_radians().sin_cos();
@@ -332,9 +363,10 @@ impl Model {
             timestamp,
             return_mode,
             rpm,
-            sequence: self.sequence_offset.map(|o| u32_at(data, o)),
+            sequence: b.sequence_offset.map(|o| u32_at(data, o)),
             cloud,
             groups: group_starts,
+            frame: Frame::Azimuth,
         })
     }
 }
@@ -342,15 +374,15 @@ impl Model {
 /// Points to encode.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Points {
-    /// Metres: x forward, y left, z up. Each point goes to the channel of
-    /// the nearest elevation.
+    /// Metres: x forward, y left, z up. On a rotating sensor each point goes
+    /// to the channel of the nearest elevation.
     Cartesian {
         x: Vec<f64>,
         y: Vec<f64>,
         z: Vec<f64>,
     },
     /// Distance (metres), azimuth (degrees, with the channel's offset) and
-    /// channel index, as decoding reports them.
+    /// channel index, as decoding reports them: rotating sensors only.
     Polar {
         distance: Vec<f64>,
         azimuth: Vec<f64>,
@@ -358,27 +390,36 @@ pub enum Points {
     },
 }
 
-/// Encodes point clouds into the packets of one revolution, in firing
-/// order. Each firing column keeps the nearest point per channel.
+/// Encodes point clouds into the packets of one revolution (or frame), in
+/// firing order. Each firing column keeps the nearest point per channel.
 #[derive(Debug)]
 pub struct Encoder {
-    rpm: f64,
-    return_code: u8,
-    sequence: u32,
+    /// Scans (revolutions or frames) per minute.
+    pub(crate) rpm: f64,
+    pub(crate) return_code: u8,
+    pub(crate) sequence: u32,
+    /// Frames encoded so far (scanning sensors).
+    pub(crate) frame: u64,
+    /// Where a Seyond model's firings aim.
+    pub(crate) slots: Option<super::seyond::Slots>,
 }
 
 impl Encoder {
-    /// The rotation speed the encoder writes scans at, revolutions a minute.
+    /// The scan rate the encoder writes at: revolutions (or frames) a
+    /// minute.
     pub fn rpm(&self) -> f64 {
         self.rpm
     }
 
-    /// `rpm` defaults to the profile's; `return_mode` (a single-return
-    /// mode's name) to `strongest`, or the first single-return mode.
+    /// `rpm` (scans a minute) defaults to the profile's rpm, or 60 times its
+    /// frame rate; `return_mode` (a single-return mode's name) to
+    /// `strongest`, or the first single-return mode.
     pub fn new(model: &Model, rpm: Option<f64>, return_mode: Option<&str>) -> Result<Self> {
-        let rpm = rpm.unwrap_or(model.profile.rpm);
+        let rpm = rpm.unwrap_or_else(|| model.default_rpm());
         if !(rpm.is_finite() && rpm > 0.0) {
-            return Err(Error::Config(format!("rpm must be positive, not {rpm}")));
+            return Err(Error::Config(format!(
+                "the scan rate must be positive, not {rpm} a minute"
+            )));
         }
         let modes = &model.profile.return_modes;
         let mode = match return_mode {
@@ -413,6 +454,11 @@ impl Encoder {
             rpm,
             return_code: mode.code as u8,
             sequence: 0,
+            frame: 0,
+            slots: match &model.kind {
+                Kind::Seyond(s) => Some(s.slots(model)),
+                _ => None,
+            },
         })
     }
 
@@ -420,6 +466,9 @@ impl Encoder {
     /// first column's azimuth, the step between them (degrees) and whether
     /// they make a full turn.
     pub(crate) fn columns(&self, model: &Model) -> Result<(usize, f64, f64, bool)> {
+        let b = model
+            .blocks()
+            .ok_or_else(|| Error::Config(format!("{} does not rotate", model.name())))?;
         let p = model.profile;
         let start = p.azimuth_start;
         let mut span = (p.azimuth_end - start).rem_euclid(360.0);
@@ -427,10 +476,10 @@ impl Encoder {
         if full {
             span = 360.0;
         }
-        let step = 6.0 * self.rpm * model.period_ns as f64 * 1e-9;
+        let step = 6.0 * self.rpm * b.period_ns as f64 * 1e-9;
         // Whole packets per revolution, as a sensor streaming at a constant
         // rate approximately sends: the step stretches slightly to fit.
-        let per_packet = (model.block_count / model.banks * model.firings_per_block) as f64;
+        let per_packet = (b.block_count / b.banks * b.firings_per_block) as f64;
         let n = ((span / step / per_packet).round() * per_packet).max(per_packet);
         if n * model.channels.len() as f64 > 5e7 {
             return Err(Error::Config(format!(
@@ -442,8 +491,8 @@ impl Encoder {
         Ok((n as usize, start, span / n, full))
     }
 
-    /// The packets of one revolution starting at `timestamp` (seconds since
-    /// the Unix epoch), with their timestamps.
+    /// The packets of one revolution (or frame) starting at `timestamp`
+    /// (seconds since the Unix epoch), with their timestamps.
     pub fn encode(
         &mut self,
         model: &Model,
@@ -488,6 +537,11 @@ impl Encoder {
                 )));
             }
         }
+        let b = match &model.kind {
+            Kind::Blocks(b) => b,
+            Kind::Seyond(s) => return s.encode(model, self, points, intensity, timestamp),
+            Kind::Cepton(c) => return c.encode(model, self, points, intensity, timestamp),
+        };
         let (n, start, step, full) = self.columns(model)?;
         let nch = model.channels.len();
         let mut by_elevation: Vec<(f64, usize)> = model
@@ -537,7 +591,7 @@ impl Encoder {
             if !(d >= min && d <= max && az.is_finite()) {
                 continue;
             }
-            let raw = (d / model.distance_unit).round();
+            let raw = (d / b.distance_unit).round();
             if !(1.0..=65535.0).contains(&raw) {
                 continue;
             }
@@ -561,53 +615,52 @@ impl Encoder {
             }
         }
 
-        let fpb = model.firings_per_block;
-        let groups = model.block_count / model.banks;
+        let fpb = b.firings_per_block;
+        let groups = b.block_count / b.banks;
         let per_packet = groups * fpb;
-        let period = model.period_ns as f64 * 1e-9;
-        let first = if model.from_end { per_packet - 1 } else { 0 };
+        let period = b.period_ns as f64 * 1e-9;
+        let first = if b.from_end { per_packet - 1 } else { 0 };
         let mut packets = Vec::with_capacity(n.div_ceil(per_packet));
         for p in 0..n.div_ceil(per_packet) {
-            let mut data = vec![0u8; model.packet_size];
-            for (o, v, _) in &model.constants {
+            let mut data = vec![0u8; b.packet_size];
+            for (o, v, _) in &b.constants {
                 data[*o..o + v.len()].copy_from_slice(v);
             }
             for g in 0..groups {
                 let j0 = p * per_packet + g * fpb;
-                for bank in 0..model.banks {
-                    let base = model.blocks_offset + (g * model.banks + bank) * model.block_size;
-                    if !model.flags.is_empty() {
-                        let flag = model.flags[bank % model.flags.len()];
+                for bank in 0..b.banks {
+                    let base = b.blocks_offset + (g * b.banks + bank) * b.block_size;
+                    if !b.flags.is_empty() {
+                        let flag = b.flags[bank % b.flags.len()];
                         data[base..base + 2].copy_from_slice(&flag.to_le_bytes());
                     }
-                    model.write_azimuth(&mut data, base, start + j0 as f64 * step);
+                    b.write_azimuth(&mut data, base, start + j0 as f64 * step);
                     for f in 0..fpb {
                         let j = j0 + f;
                         if j >= n {
                             continue;
                         }
-                        for u in 0..model.units_per_firing {
-                            let slot = j * nch + bank * model.units_per_firing + u;
-                            let o = base
-                                + model.units_offset
-                                + (f * model.units_per_firing + u) * model.unit_size;
+                        for u in 0..b.units_per_firing {
+                            let slot = j * nch + bank * b.units_per_firing + u;
+                            let o =
+                                base + b.units_offset + (f * b.units_per_firing + u) * b.unit_size;
                             data[o..o + 2].copy_from_slice(&distance[slot].to_le_bytes());
                             data[o + 2] = intensities[slot];
                         }
                     }
                 }
             }
-            if let Some(o) = model.return_mode_offset {
+            if let Some(o) = b.return_mode_offset {
                 data[o] = self.return_code;
             }
-            if let Some(o) = model.motor_speed_offset {
+            if let Some(o) = b.motor_speed_offset {
                 let rpm = self.rpm.round().min(65535.0) as u16;
                 data[o..o + 2].copy_from_slice(&rpm.to_le_bytes());
             }
-            let t = timestamp + (p * per_packet) as f64 * period - model.offset_ns as f64 * 1e-9
+            let t = timestamp + (p * per_packet) as f64 * period - b.offset_ns as f64 * 1e-9
                 + first as f64 * period;
-            model.write_time(&mut data, t)?;
-            if let Some(o) = model.sequence_offset {
+            b.write_time(name, &mut data, t)?;
+            if let Some(o) = b.sequence_offset {
                 data[o..o + 4].copy_from_slice(&self.sequence.to_le_bytes());
                 self.sequence = self.sequence.wrapping_add(1);
             }

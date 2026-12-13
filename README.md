@@ -37,7 +37,7 @@ with hilspy.open("can://vcan0", "dbc:vehicle.dbc") as ecu:
 | `nmea` | NMEA 0183 sentences <-> messages via [`nmea`](https://crates.io/crates/nmea) (`GGA`, `RMC`, `GSV`, ...); encodes `GGA`, `RMC`, `VTG`, `HDT`, `ZDA` |
 | `ubx` | u-blox UBX frames <-> messages via [`ublox`](https://crates.io/crates/ublox) (`NAV-PVT`, `NAV-ATT`, `MON-VER`, ...); encodes `NAV-PVT` |
 | `rtcm` | RTCM 3 corrections <-> messages via [`rtcm-rs`](https://crates.io/crates/rtcm-rs) (`1005`, `1077`, ...), both ways for every message it knows |
-| `lidar:MODEL` | LiDAR UDP data packets <-> point clouds: Hesai and Velodyne line-ups, described by [profiles](#lidar-hesai-velodyne) |
+| `lidar:MODEL` | LiDAR UDP data packets <-> point clouds: Hesai, Velodyne, Seyond and Cepton line-ups, described by [profiles](#lidar-hesai-velodyne-seyond-cepton) |
 
 ## Install
 
@@ -463,7 +463,7 @@ sentence or packet can be sent on, edited or not. Times default to the
 message's time (the channel's clock). Repeated records (GSV satellites, MSM
 signal data) arrive as lists of dicts.
 
-### LiDAR (Hesai, Velodyne)
+### LiDAR (Hesai, Velodyne, Seyond, Cepton)
 
 `lidar:MODEL` decodes a sensor's UDP data packets into point clouds, and
 encodes point clouds into the packets a sensor would send (to stand in for
@@ -473,6 +473,8 @@ one in the loop). Sensors are **profiles**, not code:
 | --- | --- |
 | Hesai | `pandar_40p`, `pandar_64`, `pandar_qt64`, `pandar_qt128`, `pandar_xt16`, `pandar_xt32`, `pandar_xt32m`, `pandar_128e3x` (Pandar128), `pandar_128e4x` (OT128), `pandar_at128` |
 | Velodyne | `vlp16` (Puck), `vlp16_hires`, `vlp32c`, `vlp32mr`, `hdl32e`, `hdl64e`, `vls128` (Alpha Prime) |
+| Seyond | `falcon_k1`, `falcon_k2`, `robin_w`, `robin_e1x`, `hummingbird_d1` |
+| Cepton (KOITO) | `nova`, `nova_ultra`, `vista_x90`, `vista_x90_plus`, `vista_x120_plus`, `vista_ultra` |
 
 Names ignore case, `-` and `_` (`lidar:VLP-16`, `lidar:XT32`).
 
@@ -501,6 +503,55 @@ them at once). Codec options: `frame="packet"` (a message per packet),
 `phase` (where scans start, degrees), `rpm`, `return_mode` and `pace`
 (encoding), `profiles=FILE`.
 
+Seyond and Cepton sensors scan a field of view instead of rotating: a scan
+is one frame (Seyond: the packets of one frame index; Cepton: a run of frame
+parity 0 then one of parity 1, as the Cepton SDK assembles frames), `rpm`
+is `None` and `azimuth` is degrees clockwise from forward. Sending takes
+`x`/`y`/`z` only and encodes one frame at the profile's frame rate
+(`frame_rate=` Hz to change it). Seyond packets carry each point's angles,
+so Falcon and Robin-W points come back exactly (to 5 mm); hilspy writes the
+same position corrections the Seyond SDK adds, and keeps the nearest point
+per cell of the sensor's scan grid. Robin-E1X and Hummingbird-D1 send
+*compact* packets aimed by the sensor's own angle table, its factory
+calibration (24,960 and 49,152 angle pairs), which no profile parameter
+reproduces. Save the table the sensor serves
+(`http://SENSOR:8010/command/?get_anglehv_table`, as is) and pass it with
+`angle_table="table.bin"`, or embed it in a profile of that unit:
+
+```sh
+cargo run -p hilspy-core --example seyond_profile -- robin_e1x table.bin unit.binpb
+```
+
+and open `lidar:robin_e1x` with `profiles="unit.binpb"` (a fourth argument
+names the profile, to keep several units in one file). Without a table
+hilspy uses a regular nominal one, which only hilspy reads correctly.
+
+A Seyond SDK client (`get_pcd`, the ROS driver) asks a sensor over HTTP for
+its versions, frame rate, UDP ports and angle table before it reads
+packets. With `http="HOST:PORT"` the codec answers those requests (on
+`/command/`, as the sensor does on port 8010), so the SDK reads hilspy's
+stream as a live sensor: the table is served exactly as it was loaded,
+`get_udp_ports_ip` reports `data_port` (default: the profile's port) and
+the client's address, and settings (`set_return_mode`, ...) are accepted.
+Send the packets to that port:
+
+```python
+with hilspy.open(
+    "udp://127.0.0.1:8010", "lidar:robin_e1x", http="127.0.0.1:8010", profiles="unit.binpb"
+) as lidar:
+    lidar.send("scan", {"x": x, "y": y, "z": z})
+# get_pcd --lidar-ip 127.0.0.1 --lidar-port 8010 --lidar-udp-port 8010 ...
+```
+
+Cepton points are sent as
+given (5 mm units); `intensity` is the raw reflectivity byte, which the
+Cepton SDK maps to a reflectivity. Only Cepton's standard STDV points are
+read, not the version-3 Ultra formats. hilspy's packets were checked
+against the official SDKs: the Seyond SDK (`get_pcd`) decodes them to the
+same points, also live through `http` (fetching a unit's embedded table),
+and Cepton SDK3 reads them to the same coordinates, channels
+and times, and SDK2 to the same frames.
+
 Profiles are protobuf messages (schema:
 [`lidar_profile.proto`](crates/hilspy-core/lidar/lidar_profile.proto)):
 packet layout, per-channel elevation / azimuth offset / firing time, return
@@ -512,7 +563,11 @@ write a `ProfileSet` in text format, compile it with any protobuf tool
 and pass it with `profiles="my_lidars.binpb"`; it is searched before the
 defaults. Channel angles are
 nominal values from [tier4/nebula](https://github.com/tier4/nebula)'s
-calibration files; per-unit calibration is not applied.
+calibration files; per-unit calibration is not applied (but for a Seyond
+angle table, above). Seyond profiles
+take their correction tables from the
+[Seyond LiDAR SDK](https://github.com/Seyond-Inc/inno-lidar-sdk)
+(2-clause BSD; notice in `lidar/profiles/seyond.txtpb`).
 
 ### Cameras (v4l2loopback)
 

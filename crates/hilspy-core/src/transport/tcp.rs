@@ -6,12 +6,12 @@
 //!   connected client and packets from any of them are received.
 
 use std::io::{Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::Transport;
+use super::{resolve, Transport};
 use crate::error::{Error, Result};
 use crate::message::{now_timestamp, Packet};
 use crate::queue::Queue;
@@ -27,13 +27,6 @@ pub(crate) struct Tcp {
     shared: Arc<Shared>,
     listen: bool,
     local: SocketAddr,
-}
-
-fn resolve(addr: &str) -> Result<SocketAddr> {
-    addr.to_socket_addrs()
-        .map_err(|e| Error::Config(format!("cannot resolve {addr:?}: {e}")))?
-        .next()
-        .ok_or_else(|| Error::Config(format!("{addr:?} resolves to no address")))
 }
 
 /// Read chunks from one stream into the queue until it ends. Each

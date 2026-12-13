@@ -136,34 +136,13 @@ pub(crate) struct Someip {
     ready: Vec<Message>,
 }
 
-fn take_u16(o: &mut Options, key: &str) -> Result<Option<u16>> {
-    let bad = |v: &dyn std::fmt::Display| {
-        Error::Config(format!(
-            "option {key}: {v} is not a 16-bit unsigned integer"
-        ))
-    };
-    let n = match o.take(key) {
-        None => return Ok(None),
-        Some(Value::Str(s)) => {
-            let t = s.trim();
-            let parsed = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-                Some(hex) => i64::from_str_radix(hex, 16),
-                None => t.parse(),
-            };
-            parsed.map_err(|_| bad(&format!("{s:?}")))?
-        }
-        Some(v) => v.as_i64().ok_or_else(|| bad(&v))?,
-    };
-    u16::try_from(n).map(Some).map_err(|_| bad(&n))
-}
-
 impl Someip {
     pub(crate) fn open(spec: CodecSpec) -> Result<Self> {
         let path = spec.argument.ok_or_else(|| {
             Error::Config("the someip codec needs a file: \"someip:path/to/services.xml\"".into())
         })?;
         let mut o = spec.options;
-        let client_id = take_u16(&mut o, "client_id")?.unwrap_or(0);
+        let client_id = o.take_u16("client_id")?.unwrap_or(0);
         let decode_choices = o.take_bool("decode_choices", true)?;
         let stream = match o.take("stream") {
             None => None,
