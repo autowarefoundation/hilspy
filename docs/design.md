@@ -270,6 +270,18 @@ deadlocking. A Python exception raised in a plugin travels through the core as
   AT128 and Velodyne VLP-16 (+Hi-Res)/VLP-32C/VLP-32MR/HDL-32E/HDL-64E/
   VLS-128. A new sensor is a new profile (`profiles=FILE` adds a
   `ProfileSet` at run time), not new code.
+  Sensors that scan without rotating have formats no block layout
+  expresses, so a profile holds one of three layouts (`oneof format`):
+  blocks (`Layout`), Seyond InnoDataPackets (`SeyondLayout`: INNO / EN /
+  COMPACT blocks, the SDK's CRC-32C, angle tables and position-correction
+  tables as data; `src/lidar/seyond.rs`) or Cepton STDV points
+  (`CeptonLayout`; `src/lidar/cepton.rs`). `Decoded::frame` tells the codec
+  where scans begin: the azimuth phase, a Seyond frame index, or Cepton
+  frame-parity runs. Falcon-K1/K2, Robin-W, Robin-E1X, Hummingbird-D1 and
+  Cepton Nova/Nova Ultra/Vista-X90/X90 Plus/X120 Plus/Ultra are profiles of
+  these. Both were cross-checked against the vendors' SDKs (Seyond
+  `get_pcd` on hilspy's packets, and hilspy on random SDK-built packets;
+  Cepton SDK2/SDK3 over UDP).
   Decoding yields per-point columns (`Value::Array`, `array.array` in
   Python) and cuts scans where the azimuth passes `phase` (or one message per
   packet). Encoding grids a point cloud into the firing columns of one

@@ -1,6 +1,6 @@
 [package]
 name = "hilspy-core"
-description = "Rust core of hilspy: CAN buses (SocketCAN / virtual), DBC, FIBEX, SOME/IP, Septentrio Binary Format (SBF) and LiDAR (Hesai, Velodyne) codecs for HILS"
+description = "Rust core of hilspy: CAN buses (SocketCAN / virtual), DBC, FIBEX, SOME/IP, Septentrio Binary Format (SBF) and LiDAR (Hesai, Velodyne, Seyond, Cepton) codecs for HILS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

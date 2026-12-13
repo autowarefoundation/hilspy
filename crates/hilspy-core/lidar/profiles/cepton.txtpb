@@ -1,0 +1,120 @@
+# Cepton (KOITO) LiDAR profiles (schema: ../lidar_profile.proto).
+#
+# Every model streams STDV point packets (UDP port 8808), the format the
+# Cepton SDK2 (cepton_sdk2 2.1.4) and SDK3 (cepton_sdk3 3.0.17) read; their
+# x (right), y (forward), z (up) are 5 mm units. Fields of view, ranges and
+# channel counts are nominal values: a point's channel id is the sensor's
+# own laser index, which encoding approximates by elevation band.
+#
+# Regenerate the embedded binary after editing:
+#   cargo run -p hilspy-core --example lidar_profiles
+
+profiles {
+  name: "nova"
+  vendor: "Cepton"
+  model: "Nova"
+  aliases: "cepton_nova"
+  cepton { points_per_packet: 140 channels: 64 }
+  return_modes { code: 1 name: "strongest" returns: "strongest" }
+  return_modes { code: 2 name: "dual" returns: "strongest" returns: "second" }
+  min_range: 0.1
+  max_range: 30
+  port: 8808
+  azimuth_start: -60
+  azimuth_end: 60
+  frame_rate: 10
+  elevation_start: -45
+  elevation_end: 45
+}
+
+profiles {
+  name: "nova_ultra"
+  vendor: "Cepton"
+  model: "Nova Ultra"
+  aliases: "novaultra"
+  cepton { points_per_packet: 140 channels: 64 }
+  return_modes { code: 1 name: "strongest" returns: "strongest" }
+  return_modes { code: 2 name: "dual" returns: "strongest" returns: "second" }
+  min_range: 0.1
+  max_range: 50
+  port: 8808
+  azimuth_start: -60
+  azimuth_end: 60
+  frame_rate: 10
+  elevation_start: -45
+  elevation_end: 45
+}
+
+profiles {
+  name: "vista_x90"
+  vendor: "Cepton"
+  model: "Vista-X90"
+  aliases: "vistax90"
+  cepton { points_per_packet: 140 channels: 64 }
+  return_modes { code: 1 name: "strongest" returns: "strongest" }
+  return_modes { code: 2 name: "dual" returns: "strongest" returns: "second" }
+  min_range: 0.1
+  max_range: 200
+  port: 8808
+  azimuth_start: -45
+  azimuth_end: 45
+  frame_rate: 10
+  elevation_start: -12.5
+  elevation_end: 12.5
+}
+
+profiles {
+  name: "vista_x90_plus"
+  vendor: "Cepton"
+  model: "Vista-X90 Plus"
+  aliases: "vistax90plus"
+  aliases: "vista_x90p"
+  cepton { points_per_packet: 140 channels: 64 }
+  return_modes { code: 1 name: "strongest" returns: "strongest" }
+  return_modes { code: 2 name: "dual" returns: "strongest" returns: "second" }
+  min_range: 0.1
+  max_range: 200
+  port: 8808
+  azimuth_start: -45
+  azimuth_end: 45
+  frame_rate: 10
+  elevation_start: -12.5
+  elevation_end: 12.5
+}
+
+profiles {
+  name: "vista_x120_plus"
+  vendor: "Cepton"
+  model: "Vista-X120 Plus"
+  aliases: "vistax120plus"
+  aliases: "vista_x120p"
+  cepton { points_per_packet: 140 channels: 64 }
+  return_modes { code: 1 name: "strongest" returns: "strongest" }
+  return_modes { code: 2 name: "dual" returns: "strongest" returns: "second" }
+  min_range: 0.1
+  max_range: 200
+  port: 8808
+  azimuth_start: -60
+  azimuth_end: 60
+  frame_rate: 10
+  elevation_start: -9.5
+  elevation_end: 9.5
+}
+
+profiles {
+  name: "vista_ultra"
+  vendor: "Cepton"
+  model: "Vista Ultra"
+  aliases: "vistaultra"
+  cepton { points_per_packet: 140 channels: 64 }
+  return_modes { code: 1 name: "strongest" returns: "strongest" }
+  return_modes { code: 2 name: "dual" returns: "strongest" returns: "second" }
+  min_range: 0.1
+  max_range: 300
+  port: 8808
+  azimuth_start: -45
+  azimuth_end: 45
+  frame_rate: 10
+  elevation_start: -12.5
+  elevation_end: 12.5
+}

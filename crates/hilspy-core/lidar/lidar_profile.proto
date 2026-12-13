@@ -21,6 +21,11 @@
 // (VLP-16). In multi-return modes the returns of one firing follow each
 // other, bank by bank. All multi-byte values are little-endian.
 //
+// That is the layout of rotating sensors (Hesai, Velodyne). Sensors that
+// scan without rotating send other packets: Seyond (Innovusion)
+// InnoDataPackets (SeyondLayout) and Cepton STDV packets (CeptonLayout).
+// A profile has exactly one of the three layouts.
+//
 // Coordinates: x forward, y left, z up (metres). Azimuth is in degrees,
 // clockwise seen from above, 0 = forward; elevation is up from the
 // horizontal plane.
@@ -39,15 +44,22 @@ message Profile {
   string vendor = 2;
   string model = 3;
   repeated string aliases = 4;
-  Layout layout = 5;
-  // In packet order: channel i is unit i of a firing.
+  oneof format {
+    // A rotating sensor's blocks of laser returns.
+    Layout layout = 5;
+    SeyondLayout seyond = 15;
+    CeptonLayout cepton = 16;
+  }
+  // In packet order: channel i is unit i of a firing. Rotating sensors
+  // only: Seyond and Cepton packets carry their points' angles.
   repeated Channel channels = 6;
   repeated ReturnMode return_modes = 7;
   Timing timing = 8;
   // Valid distances, metres; others are dropped on decode and encode.
   double min_range = 9;
   double max_range = 10;
-  // Default rotation speed (revolutions per minute) for encoding.
+  // Default rotation speed (revolutions per minute) for encoding: rotating
+  // sensors.
   double rpm = 11;
   // Default UDP port of data packets.
   uint32 port = 12;
@@ -55,6 +67,13 @@ message Profile {
   // full turn.
   double azimuth_start = 13;
   double azimuth_end = 14;
+  // Default frames per second for encoding: sensors that do not rotate
+  // (Seyond, Cepton).
+  double frame_rate = 17;
+  // Elevations the sensor sees, degrees [start, end]: sensors that do not
+  // rotate (encoding keeps the points inside).
+  double elevation_start = 18;
+  double elevation_end = 19;
 }
 
 message Channel {
@@ -137,4 +156,114 @@ message Timing {
   int64 firing_period_ns = 1;
   int64 offset_ns = 2;
   bool from_end = 3;
+}
+
+// Seyond (Innovusion) point cloud packets: an InnoDataPacket (the SDK's
+// `inno_lidar_packet.h`) holding blocks; each block is one firing of
+// several channels. A 70-byte header (a 54-byte one for protocol version 1)
+// with a CRC-32C checksum, then `item_number` blocks:
+//
+//   INNO     InnoBlock: h/v angle of channel 0 and per-channel angle
+//            differences in the block header, 4 channels of u32 points
+//            (17-bit radius)
+//   EN       InnoEnBlock: the same with wider differences and 8-byte points
+//            (19-bit radius, u16 reflectance and intensity)
+//   COMPACT  InnoCoBlock: a polygon angle and a scan line in the header, 8
+//            channels of u32 points (18-bit radius); the angles come from
+//            the sensor's own angle table (AngleTable)
+//
+// Angles are in units of 180/32768 degrees: h right of forward, v up.
+message SeyondLayout {
+  enum Block {
+    INNO = 0;
+    EN = 1;
+    COMPACT = 2;
+  }
+  Block block = 1;
+  // InnoItemType of point cloud packets.
+  uint32 item_type = 2;
+  // InnoLidarType in the common header.
+  uint32 lidar_type = 3;
+  // Metres per raw radius unit.
+  double distance_unit = 4;
+  // INNO, EN: channel c is aimed c * v_angle_step angle units above
+  // channel 0, plus the block header's difference.
+  int32 v_angle_step = 5;
+  // COMPACT: how the angle table is laid out.
+  AngleTable angle_table = 6;
+  // The position corrections the SDK adds to every point.
+  Correction correction = 7;
+  // Robin: the receiver (TDC) channel of `scan_id * channels + channel`
+  // (scan_id modulo the angle table's sets), the scan line of the
+  // corrections being `channel_mapping[...] + facet * facet_lines`.
+  repeated uint32 channel_mapping = 8;
+  uint32 facet_lines = 9;
+  // Blocks per packet when encoding.
+  uint32 blocks_per_packet = 10;
+  // Encoding grid, degrees: firing columns `h_step` apart; INNO and EN rows
+  // `v_step` apart (channel c of a block being `rows_per_channel` rows
+  // above channel 0), COMPACT columns of the polygon angle.
+  double h_step = 11;
+  double v_step = 12;
+  uint32 rows_per_channel = 13;
+}
+
+// The table that aims COMPACT blocks' channels: `AngleHV {int16 v, h}`
+// entries in angle units. The sensor serves its own
+// (`http://LIDAR:8010/command/?get_anglehv_table`, the `lidar` codec's
+// `angle_table` option); without one, hilspy builds a nominal table from
+// the profile: a regular grid over the field of view.
+message AngleTable {
+  enum Kind {
+    // [facet 4][polygon 65][set][channel 8], interpolated along the polygon
+    // angle (-45..45 degrees, 256 angle units a step): Robin.
+    POLYGON = 0;
+    // [scan_id rows][columns]: a block's channels are `scan_idx` + 0..7
+    // of a row (Hummingbird).
+    GRID = 1;
+  }
+  Kind kind = 1;
+  // POLYGON: sets per facet; GRID: rows.
+  uint32 sets = 2;
+  // GRID: entries per row.
+  uint32 columns = 3;
+  // InnoItemType of the table packet.
+  uint32 item_type = 4;
+  // POLYGON nominal table: horizontal angle per polygon angle (degrees per
+  // degree; the polygon's mirror doubles it, the optics shape it).
+  double h_gain = 5;
+}
+
+// The SDK's position corrections ("nps adjustment"), int8 steps of `unit`
+// metres added to the x (up), y (right) and z (forward) of the SDK's frame.
+message Correction {
+  enum Kind {
+    NONE = 0;
+    // [v 16][h 64][channel 4][x, z], indexed by the point's angles / 512
+    // (+6 and +22): Falcon.
+    FALCON = 1;
+    // [scan line][h 64][x, y, z], interpolated along h (512 angle units a
+    // step, +27): Robin.
+    ROBIN = 2;
+  }
+  Kind kind = 1;
+  double unit = 2;
+  // Scan lines (ROBIN).
+  uint32 lines = 3;
+  // The table, row-major as above.
+  bytes table = 4;
+}
+
+// Cepton STDV point data: a header (`STDV`, u8 version, u8 header size, u64
+// microseconds at 8, u8 point size at 17, u16 point count at 18, u32
+// sequence at 20) and points of int16 x (right), u16 y (forward), int16 z
+// (up) in units of 5 mm, u8 reflectivity, u8 microseconds since the
+// previous point, u8 channel, u8 flags. A frame is the points of frame
+// parity 0 (flag 0x04 clear) followed by those of parity 1.
+message CeptonLayout {
+  // Points per packet when encoding.
+  uint32 points_per_packet = 1;
+  // Channels (lasers) a point's channel id counts; encoding gives a point
+  // the channel of its elevation band, top to bottom.
+  uint32 channels = 2;
 }

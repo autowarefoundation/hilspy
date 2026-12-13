@@ -390,8 +390,9 @@ def open(url: str, codec: str = "raw", *, clock: Clock | None = None, **options:
     FIBEX 4 services, as ``Service.Method``; options ``client_id``,
     ``decode_choices``), ``sbf``, ``nmea``
     (option ``talker``), ``ubx``, ``rtcm``, ``lidar:MODEL``
-    (Hesai/Velodyne data packets <-> ``scan`` point clouds; options
-    ``frame``, ``phase``, ``rpm``, ``return_mode``, ``pace``, ``profiles``). Keyword
+    (Hesai/Velodyne/Seyond/Cepton data packets <-> ``scan`` point clouds;
+    options ``frame``, ``phase``, ``rpm``, ``frame_rate``, ``return_mode``,
+    ``angle_table``, ``pace``, ``profiles``). Keyword
     arguments configure the codec.
 
     With ``clock=`` (a :class:`Clock`) the channel runs on simulated time:
