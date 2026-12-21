@@ -449,8 +449,12 @@ multiple of it, as a receiver dates the blocks of one epoch.
 
 ```python
 with hilspy.open("tcp://0.0.0.0:28784?listen", "sbf", epoch=0.1) as receiver:
-    receiver.send("PVTGeodetic", {"mode": 1, "latitude": lat_rad, "longitude": lon_rad, "height": 40.0})
-    receiver.send("PosCovGeodetic", {"mode": 1, "cov_latlat": 0.25, "cov_lonlon": 0.25, "cov_hgthgt": 1.0})
+    receiver.send(
+        "PVTGeodetic", {"mode": 1, "latitude": lat_rad, "longitude": lon_rad, "height": 40.0}
+    )
+    receiver.send(
+        "PosCovGeodetic", {"mode": 1, "cov_latlat": 0.25, "cov_lonlon": 0.25, "cov_hgthgt": 1.0}
+    )
 ```
 
 ### GNSS receivers (NMEA, UBX, RTCM) over serial
