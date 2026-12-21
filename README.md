@@ -616,7 +616,7 @@ wheels. It works on amd64 and arm64 Linux alike (CI tests both).
 `tools/setup_host.py` sets a Debian / Ubuntu host (x86_64 or aarch64) up with
 [ansible-runner](https://ansible.readthedocs.io/projects/runner/) (playbook
 `hilspy/ansible/v4l2loopback.yml`, see [Host setup
-playbooks](#host-setup-playbooks)): GStreamer and v4l2loopback (DKMS) are
+playbooks](#host-setup-playbooks)): GStreamer and v4l2loopback are
 installed, the devices are created now and at every boot
 (`/etc/modprobe.d/hilspy-v4l2loopback.conf`, labels `hilspy camera N`,
 `exclusive_caps=1` so browsers list them), you join the `video` group and,
@@ -629,7 +629,8 @@ uv run --group setup tools/setup_host.py --check              # show what would 
 uv run --no-sync python examples/camera_simulator.py v4l2:///dev/video10
 ```
 
-The module is built by DKMS against the running kernel's headers:
+The kernel's own v4l2loopback module is used where it has one (Ubuntu's
+kernels). Otherwise DKMS builds it against the running kernel's headers:
 `linux-headers-$(uname -r)` on distribution kernels (Ubuntu and Debian on
 amd64 and arm64, Ubuntu for Raspberry Pi, Raspberry Pi OS bookworm),
 `nvidia-l4t-kernel-headers` on NVIDIA Jetson (L4T) and
