@@ -1,10 +1,10 @@
 # The hilspy dashboard: Prometheus (receiving OTLP from hilspy) and Perses
 # (the dashboard) in one image, for linux/amd64 and linux/arm64. Built and
-# pushed to ghcr.io/hakuturu583/hilspy-dashboard:<hilspy version> by
+# pushed to ghcr.io/autowarefoundation/hilspy-dashboard:<hilspy version> by
 # .github/workflows/dashboard.yml; `tools/setup_host.py --dashboard` pulls it.
 #
 #   docker run -d --name hilspy-dashboard -p 9090:9090 -p 8080:8080 \
-#     -v hilspy-prometheus:/prometheus ghcr.io/hakuturu583/hilspy-dashboard:X.Y.Z
+#     -v hilspy-prometheus:/prometheus ghcr.io/autowarefoundation/hilspy-dashboard:X.Y.Z
 #   OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:9090/api/v1/otlp python sim.py
 #   open http://localhost:8080/projects/hilspy/dashboards/hilspy
 #
@@ -32,7 +32,7 @@ COPY --chmod=0755 entrypoint.sh /bin/hilspy-dashboard
 ARG HILSPY_VERSION=dev
 LABEL org.opencontainers.image.title="hilspy-dashboard" \
       org.opencontainers.image.description="Prometheus (OTLP receiver) and Perses with the hilspy dashboard" \
-      org.opencontainers.image.source="https://github.com/hakuturu583/hilspy" \
+      org.opencontainers.image.source="https://github.com/autowarefoundation/hilspy" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${HILSPY_VERSION}"
 

@@ -2,7 +2,7 @@
 
 HILS (hardware-in-the-loop simulation) I/O for Python on a Rust core, built to
 be embedded in a scenario library (such as
-[`autoware_carla_scenario`](https://github.com/hakuturu583/autoware_carla_scenario)).
+[`autoware_carla_scenario`](https://github.com/autowarefoundation/autoware_carla_scenario)).
 
 One call opens a **channel**: a **transport** (how packets travel) composed
 with a **codec** (what they mean). Both are pluggable, in Rust or in Python.
@@ -51,7 +51,7 @@ out: build from source with the `v4l2` feature
 ```sh
 pip install hilspy
 uv add hilspy
-pip install git+https://github.com/hakuturu583/hilspy   # from source (needs Rust)
+pip install git+https://github.com/autowarefoundation/hilspy   # from source (needs Rust)
 ```
 
 From a checkout:
@@ -666,7 +666,7 @@ sets the export period (default here 5000 ms); the `instance` is
 in; put an OpenTelemetry Collector in between for those).
 
 The dashboard is a container image for amd64 and arm64,
-`ghcr.io/hakuturu583/hilspy-dashboard:<version>`: Prometheus with its OTLP
+`ghcr.io/autowarefoundation/hilspy-dashboard:<version>`: Prometheus with its OTLP
 receiver on port 9090 and Perses with the hilspy dashboard (buses, message
 rates, CAN bus load, periodic timing, CPU and memory) on port 8080. The setup
 command pulls the image of your hilspy version:
@@ -674,7 +674,7 @@ command pulls the image of your hilspy version:
 ```sh
 uv run tools/setup_host.py --dashboard --no-v4l2      # docker pull <image>:<this version>
 docker run -d --name hilspy-dashboard -p 9090:9090 -p 8080:8080 \
-  -v hilspy-prometheus:/prometheus ghcr.io/hakuturu583/hilspy-dashboard:<version>
+  -v hilspy-prometheus:/prometheus ghcr.io/autowarefoundation/hilspy-dashboard:<version>
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:9090/api/v1/otlp OTEL_SERVICE_NAME=brake-ecu \
   python my_simulation.py
 # http://localhost:8080/projects/hilspy/dashboards/hilspy

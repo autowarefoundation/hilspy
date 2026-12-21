@@ -29,7 +29,7 @@ def setup_host(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 
 def test_the_image_is_tagged_with_this_version(setup_host: ModuleType) -> None:
     assert setup_host.dashboard_image() == (
-        f"ghcr.io/hakuturu583/hilspy-dashboard:{hilspy.__version__}"
+        f"ghcr.io/autowarefoundation/hilspy-dashboard:{hilspy.__version__}"
     )
     assert setup_host.dashboard_image("latest").endswith(":latest")
 

@@ -52,7 +52,7 @@ LOCALHOST = {
     }
 }
 #: Built and pushed for every release by .github/workflows/dashboard.yml.
-DASHBOARD_IMAGE = "ghcr.io/hakuturu583/hilspy-dashboard"
+DASHBOARD_IMAGE = "ghcr.io/autowarefoundation/hilspy-dashboard"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
