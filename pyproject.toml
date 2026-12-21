@@ -24,7 +24,7 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/hakuturu583/hilspy"
+Repository = "https://github.com/autowarefoundation/hilspy"
 
 [dependency-groups]
 dev = [

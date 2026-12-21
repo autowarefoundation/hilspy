@@ -59,7 +59,7 @@ and every step reuses what already exists, so it never bumps twice.
 
 1. Default branch `main` (or `master`).
 2. PyPI: add a Trusted Publisher (or a pending publisher before the first
-   upload) for project `hilspy`: owner `hakuturu583`, repository `hilspy`,
+   upload) for project `hilspy`: owner `autowarefoundation`, repository `hilspy`,
    workflow `release.yml`, environment `pypi`. Create the `pypi` environment
    under *Settings → Environments*.
 3. If a ruleset blocks direct pushes to the default branch, add a secret
@@ -76,5 +76,5 @@ and every step reuses what already exists, so it never bumps twice.
 pip install hilspy                     # from PyPI (wheels need no Rust)
 uv add hilspy
 pip install "hilspy==0.2.0"
-pip install git+https://github.com/hakuturu583/hilspy@v0.2.0   # from a tag; builds with Rust
+pip install git+https://github.com/autowarefoundation/hilspy@v0.2.0   # from a tag; builds with Rust
 ```
