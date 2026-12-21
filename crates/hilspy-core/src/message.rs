@@ -294,7 +294,7 @@ impl Packet {
             if h.cycle > 63 {
                 return bad(format!("FlexRay cycle {} is not in 0..=63", h.cycle));
             }
-            if len > 254 || len % 2 != 0 {
+            if len > 254 || !len.is_multiple_of(2) {
                 return bad(format!(
                     "a FlexRay payload is an even number of bytes up to 254, not {len}"
                 ));

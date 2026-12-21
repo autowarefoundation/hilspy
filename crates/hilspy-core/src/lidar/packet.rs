@@ -272,7 +272,7 @@ impl Model {
         };
         let returns = return_mode.returns.len();
         let per_group = b.banks * returns;
-        if b.block_count % per_group != 0 {
+        if !b.block_count.is_multiple_of(per_group) {
             return Err(Error::decode(format!(
                 "{name}: {} blocks do not hold whole firings of {returns} returns",
                 b.block_count

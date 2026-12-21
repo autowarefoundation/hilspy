@@ -320,7 +320,7 @@ impl<'a> Serializer<'a> {
         let bits = s.bit_length().or(ct.bit_length);
         let int = |natural: u32, signed: bool| -> Result<Scalar> {
             let b = bits.unwrap_or(natural);
-            if b == 0 || b % 8 != 0 || b > 64 {
+            if b == 0 || !b.is_multiple_of(8) || b > 64 {
                 return Err(unsupported(path, format!("an integer of {b} bits")));
             }
             Ok(Scalar::Int {

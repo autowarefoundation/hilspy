@@ -1,11 +1,11 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/hilspy-core", "crates/hilspy-python"]
 
 [workspace.package]
 version = "0.19.1"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.89"
 license = "Apache-2.0"
 repository = "https://github.com/autowarefoundation/hilspy"
 
