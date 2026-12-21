@@ -185,3 +185,74 @@ impl AttEuler {
         frame_block(Self::NUMBER, Self::REVISION, &b)
     }
 }
+
+/// PosCovGeodetic (block 5906, revision 0): the position's covariance in
+/// m^2 (latitude, longitude, height, clock bias `b`), as a receiver sends it
+/// beside PVTGeodetic for the same epoch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PosCovGeodetic {
+    pub tow: Option<u32>,
+    pub wnc: Option<u16>,
+    /// PVT mode, as PVTGeodetic's.
+    pub mode: u8,
+    pub error: u8,
+    pub cov_latlat: Option<f64>,
+    pub cov_lonlon: Option<f64>,
+    pub cov_hgthgt: Option<f64>,
+    pub cov_bb: Option<f64>,
+    pub cov_latlon: Option<f64>,
+    pub cov_lathgt: Option<f64>,
+    pub cov_latb: Option<f64>,
+    pub cov_lonhgt: Option<f64>,
+    pub cov_lonb: Option<f64>,
+    pub cov_hb: Option<f64>,
+}
+
+impl Default for PosCovGeodetic {
+    fn default() -> Self {
+        Self {
+            tow: None,
+            wnc: None,
+            mode: PvtGeodetic::default().mode,
+            error: 0,
+            cov_latlat: None,
+            cov_lonlon: None,
+            cov_hgthgt: None,
+            cov_bb: None,
+            cov_latlon: None,
+            cov_lathgt: None,
+            cov_latb: None,
+            cov_lonhgt: None,
+            cov_lonb: None,
+            cov_hb: None,
+        }
+    }
+}
+
+impl PosCovGeodetic {
+    pub const NUMBER: u16 = 5906;
+    pub const REVISION: u8 = 0;
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut b = Vec::with_capacity(48);
+        b.extend_from_slice(&u4(self.tow));
+        b.extend_from_slice(&u2(self.wnc));
+        b.push(self.mode);
+        b.push(self.error);
+        for v in [
+            self.cov_latlat,
+            self.cov_lonlon,
+            self.cov_hgthgt,
+            self.cov_bb,
+            self.cov_latlon,
+            self.cov_lathgt,
+            self.cov_latb,
+            self.cov_lonhgt,
+            self.cov_lonb,
+            self.cov_hb,
+        ] {
+            b.extend_from_slice(&f4(v));
+        }
+        frame_block(Self::NUMBER, Self::REVISION, &b)
+    }
+}
