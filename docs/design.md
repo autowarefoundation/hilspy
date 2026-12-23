@@ -150,8 +150,9 @@ deadlocking. A Python exception raised in a plugin travels through the core as
   system GStreamer, which manylinux wheels cannot carry; without it the
   scheme reports how to build it. `tools/setup_host.py` (ansible-runner,
   `hilspy/ansible/v4l2loopback.yml`) prepares an amd64 or arm64 host: the
-  running kernel's headers (`/lib/modules/<release>/build`, else the first
-  of `linux-headers-<release>`, `nvidia-l4t-kernel-headers` (Jetson),
+  running kernel's own v4l2loopback module, or without one its headers
+  (`/lib/modules/<release>/build`, else the first of
+  `linux-headers-<release>`, `nvidia-l4t-kernel-headers` (Jetson),
   `raspberrypi-kernel-headers` that apt knows) before DKMS, packages, the
   persistent v4l2loopback configuration (reloaded only when the loaded
   devices' labels differ) and the `video` group; with `--build` the script

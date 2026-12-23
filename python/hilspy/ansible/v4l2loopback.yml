@@ -47,6 +47,17 @@
         update_cache: true
         cache_valid_time: 3600
 
+    # Ubuntu's kernels ship the module (linux-modules-<release>), and the DKMS
+    # package of an older release may not build against a newer kernel: 22.04's
+    # 0.12.7 does not on its HWE kernel, 6.8. DKMS is for kernels without one.
+    - name: Look for a v4l2loopback module of the running kernel
+      tags: [packages]
+      ansible.builtin.command: modinfo v4l2loopback
+      register: v4l2loopback_module
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     # Before v4l2loopback-dkms, so DKMS builds the module as it is installed.
     # Distribution kernels (amd64, arm64, Ubuntu raspi, Raspberry Pi OS
     # bookworm) have linux-headers-<release>; Jetson (L4T) and older Raspberry
@@ -59,7 +70,7 @@
 
     - name: Find a headers package for the running kernel
       tags: [packages, module]
-      when: not kernel_build.stat.exists
+      when: v4l2loopback_module.rc != 0 and not kernel_build.stat.exists
       ansible.builtin.command: "apt-cache show --no-all-versions {{ item }}"
       loop:
         - "linux-headers-{{ ansible_facts['kernel'] }}"
@@ -72,7 +83,7 @@
 
     - name: Install the kernel headers the v4l2loopback module builds against
       tags: [packages, module]
-      when: not kernel_build.stat.exists
+      when: v4l2loopback_module.rc != 0 and not kernel_build.stat.exists
       vars:
         found: "{{ kernel_headers.results | selectattr('rc', 'eq', 0) | map(attribute='item') | list }}"
       block:
@@ -89,12 +100,23 @@
           ansible.builtin.apt:
             name: "{{ found | first }}"
 
-    - name: Install GStreamer and v4l2loopback
+    - name: Build v4l2loopback with DKMS when the kernel has none
+      tags: [packages]
+      when: v4l2loopback_module.rc != 0
+      ansible.builtin.apt:
+        name: v4l2loopback-dkms
+
+    # v4l2loopback-utils recommends v4l2loopback-dkms.
+    - name: Install v4l2loopback's tools
+      tags: [packages]
+      ansible.builtin.apt:
+        name: v4l2loopback-utils
+        install_recommends: false
+
+    - name: Install GStreamer
       tags: [packages]
       ansible.builtin.apt:
         name:
-          - v4l2loopback-dkms
-          - v4l2loopback-utils
           - v4l-utils
           - gstreamer1.0-tools
           - gstreamer1.0-plugins-base
