@@ -69,9 +69,7 @@ fn sequence_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 }
 
 fn chunks<const N: usize, T>(b: &[u8], f: impl Fn([u8; N]) -> T) -> Vec<T> {
-    b.chunks_exact(N)
-        .map(|c| f(c.try_into().expect("exact chunk")))
-        .collect()
+    b.as_chunks::<N>().0.iter().map(|&c| f(c)).collect()
 }
 
 /// An `array.array` or a numpy array (anything with `typecode` or a native
