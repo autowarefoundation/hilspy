@@ -611,6 +611,12 @@ layout; a frame of another size raises `hilspy.Error`, and so does the send
 after a pipeline error (a device that refuses the format, an image that does
 not decode). The channel receives nothing.
 
+Opening the channel sends the device a black frame of the given size. A
+v4l2loopback device is a camera to its clients only from its first frame on,
+so a client started before the first send (a camera driver launched ahead
+of a simulation) still finds a camera. `jpeg` / `png` without `width` and
+`height` have no size to make one in, so they send none.
+
 The feature links the system GStreamer, so it is not in the published
 wheels. It works on amd64 and arm64 Linux alike (CI tests both).
 `tools/setup_host.py` sets a Debian / Ubuntu host (x86_64 or aarch64) up with
