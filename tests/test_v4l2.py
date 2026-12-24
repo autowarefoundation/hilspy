@@ -79,3 +79,24 @@ def test_rgb_frames_are_converted() -> None:
         assert 60 <= y <= 100 and u < 110 and v > 200  # red in BT.601
         with pytest.raises(hilspy.Error):
             camera.send(Message(data=b"too short"))
+
+
+@needs_device
+def test_a_capture_client_finds_a_camera_before_the_first_send() -> None:
+    assert DEVICE
+    w, h = 64, 48
+    with hilspy.open(f"v4l2://{DEVICE}?format=YUY2&width={w}&height={h}"):
+        # Nothing sent yet: the black frame from the open makes it a camera.
+        frame = read_frame(DEVICE, w * h * 2)
+        assert all(y <= 20 for y in frame[0::2])
+        assert all(abs(c - 128) <= 2 for c in frame[1::2])
+    # And it closes, with no frame of its own sent (one frame alone left
+    # v4l2sink unable to stop).
+
+
+@needs_device
+def test_closes_after_a_single_frame() -> None:
+    assert DEVICE
+    w, h = 64, 48
+    with hilspy.open(f"v4l2://{DEVICE}?format=YUY2&width={w}&height={h}") as camera:
+        camera.send(Message(data=bytes(w * h * 2)))

@@ -22,6 +22,12 @@
 //! as `numpy.ndarray.tobytes()` gives) or laid out with GStreamer's default
 //! strides and plane offsets. It receives nothing. A pipeline error (the device refuses the
 //! caps, a JPEG that does not decode) fails the send that reports it.
+//!
+//! Opening the device sends it a black frame of the given size (twice). A
+//! v4l2loopback device is a camera to its clients only from its first frame
+//! on, so a client that starts before the first send (a camera driver
+//! launched ahead of a simulation) still finds a camera. An image format
+//! without `width` and `height` has no size to make it in, so none is sent.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -115,6 +121,59 @@ fn gst_error(e: impl std::fmt::Display) -> Error {
     Error::Config(format!("GStreamer: {e}"))
 }
 
+/// One black frame as a packet of `input` would hold it, from
+/// `videotestsrc`; `None` for an image format without a size.
+fn black_frame(
+    input: &Input,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Result<Option<gst::Buffer>> {
+    let (caps, encoder) = match (input, width, height) {
+        (Input::Raw(info), _, _) => (info.to_caps().map_err(gst_error)?, None),
+        (Input::Encoded(name, _), Some(w), Some(h)) => (
+            gst::Caps::builder("video/x-raw")
+                .field("width", w as i32)
+                .field("height", h as i32)
+                .build(),
+            Some(if *name == "image/png" {
+                "pngenc"
+            } else {
+                "jpegenc"
+            }),
+        ),
+        (Input::Encoded(..), _, _) => return Ok(None),
+    };
+    let src = element("videotestsrc")?;
+    src.set_property_from_str("pattern", "black");
+    src.set_property("num-buffers", 1i32);
+    let filter = element("capsfilter")?;
+    filter.set_property("caps", caps);
+    let sink = gst_app::AppSink::builder().sync(false).build();
+    let mut chain = vec![src, filter];
+    if let Some(encoder) = encoder {
+        chain.push(element(encoder)?);
+    }
+    chain.push(sink.clone().upcast());
+    let pipeline = gst::Pipeline::new();
+    pipeline.add_many(&chain).map_err(gst_error)?;
+    gst::Element::link_many(&chain).map_err(gst_error)?;
+    pipeline.set_state(gst::State::Playing).map_err(gst_error)?;
+    let sample = sink.try_pull_sample(gst::ClockTime::from_seconds(5));
+    let _ = pipeline.set_state(gst::State::Null);
+    let buffer = sample
+        .and_then(|s| s.buffer_owned())
+        .ok_or_else(|| Error::Config("GStreamer: videotestsrc made no black frame".into()))?;
+    // Fresh timestamps from the appsrc (do-timestamp), not videotestsrc's.
+    let mut buffer = buffer.copy();
+    {
+        let b = buffer.get_mut().unwrap();
+        b.set_pts(gst::ClockTime::NONE);
+        b.set_dts(gst::ClockTime::NONE);
+        b.set_duration(gst::ClockTime::NONE);
+    }
+    Ok(Some(buffer))
+}
+
 impl V4l2 {
     pub(crate) fn open(endpoint: Endpoint) -> Result<Self> {
         if endpoint.address.is_empty() {
@@ -125,12 +184,13 @@ impl V4l2 {
         gst::init().map_err(gst_error)?;
         let sink = element("v4l2sink")?;
         sink.set_property("device", &endpoint.address);
-        Self::with_sink(endpoint.options, sink)
+        Self::with_sink(endpoint.options, sink, true)
     }
 
-    /// The pipeline into `sink` (`v4l2sink`, or an `appsink` in tests);
-    /// GStreamer is initialised, as making `sink` needs.
-    fn with_sink(mut o: Options, sink: gst::Element) -> Result<Self> {
+    /// The pipeline into `sink` (`v4l2sink`, or an `appsink` in tests),
+    /// sent a black frame first when `blank`; GStreamer is initialised, as
+    /// making `sink` needs.
+    fn with_sink(mut o: Options, sink: gst::Element, blank: bool) -> Result<Self> {
         let format = o.take_str("format")?.unwrap_or_else(|| "RGB".into());
         let width = take_u32(&mut o, "width")?;
         let height = take_u32(&mut o, "height")?;
@@ -163,6 +223,11 @@ impl V4l2 {
                     .map_err(gst_error)?;
                 Input::Raw(info)
             }
+        };
+        let black = if blank {
+            black_frame(&input, width, height)?
+        } else {
+            None
         };
         let caps = match &input {
             Input::Raw(info) => info.to_caps().map_err(gst_error)?,
@@ -224,6 +289,16 @@ impl V4l2 {
                 .bus_error()
                 .unwrap_or_else(|| "the pipeline does not start".into());
             return Err(Error::Config(why));
+        }
+        if let Some(black) = black {
+            // Twice: v4l2sink streams from its second buffer on, and with a
+            // single one queued, stopping the pipeline (close) never returns.
+            for frame in [black.clone(), black] {
+                this.src
+                    .push_buffer(frame)
+                    .map_err(|e| Error::Config(format!("v4l2: the first frame: {e:?}")))?;
+            }
+            this.check().map_err(|e| Error::Config(e.to_string()))?;
         }
         Ok(this)
     }
@@ -321,6 +396,16 @@ impl Transport for V4l2 {
 
     fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
+            // Drain first: stopping v4l2sink while its first buffers are
+            // still queued on the device can block forever.
+            if self.src.end_of_stream().is_ok() {
+                if let Some(bus) = self.pipeline.bus() {
+                    let _ = bus.timed_pop_filtered(
+                        gst::ClockTime::from_seconds(2),
+                        &[gst::MessageType::Eos, gst::MessageType::Error],
+                    );
+                }
+            }
             let _ = self.pipeline.set_state(gst::State::Null);
         }
         self.idle.close();
@@ -347,8 +432,42 @@ mod tests {
     fn open(query: &str) -> (V4l2, gst_app::AppSink) {
         gst::init().unwrap();
         let sink = gst_app::AppSink::builder().sync(false).build();
-        let t = V4l2::with_sink(options(query), sink.clone().upcast()).unwrap();
+        let t = V4l2::with_sink(options(query), sink.clone().upcast(), false).unwrap();
         (t, sink)
+    }
+
+    #[test]
+    fn opening_sends_a_black_frame() {
+        gst::init().unwrap();
+        let blank = |query: &str| {
+            let sink = gst_app::AppSink::builder().sync(false).build();
+            let t = V4l2::with_sink(options(query), sink.clone().upcast(), true).unwrap();
+            (t, sink)
+        };
+        // RGB in, YUY2 out: black is luma at the bottom of the range.
+        let (t, sink) = blank("width=6&height=2");
+        let (caps, data) = pull(&sink);
+        assert_eq!(pull(&sink).1, data);
+        assert_eq!(size(&caps), (6, 2, "YUY2".into()));
+        assert!(data.chunks(2).all(|p| p[0] <= 20), "{data:?}");
+        assert!(data
+            .chunks(4)
+            .all(|p| p[1].abs_diff(128) <= 2 && p[3].abs_diff(128) <= 2));
+        // Then the frames sent.
+        t.send(&Packet::bytes(vec![255u8; 6 * 2 * 3])).unwrap();
+        assert!(pull(&sink).1.chunks(2).all(|p| p[0] >= 230));
+        // A planar input format, and a sized image format.
+        let (_t, sink) = blank("format=I420&output=GRAY8&width=4&height=4");
+        assert_eq!(pull(&sink).1, vec![16u8; 16]);
+        let (_t, sink) = blank("format=jpeg&width=16&height=8&output=GRAY8");
+        let (caps, data) = pull(&sink);
+        assert_eq!(size(&caps), (16, 8, "GRAY8".into()));
+        assert!(data.iter().all(|&y| y <= 20), "{data:?}");
+        // An image format of no size has none to make.
+        let (_t, sink) = blank("format=png");
+        assert!(sink
+            .try_pull_sample(gst::ClockTime::from_mseconds(300))
+            .is_none());
     }
 
     fn pull(sink: &gst_app::AppSink) -> (gst::Caps, Vec<u8>) {
