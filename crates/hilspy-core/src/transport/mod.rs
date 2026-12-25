@@ -11,7 +11,7 @@
 //! | `file://path` | replay a recording (`?follow`), or record one (`?write`, `?append`) |
 //! | `file://x.blf`, `x.asc`, `x.log?format=candump` | CAN logs with identifiers and times (`?realtime` replay, `?write`) |
 //! | `serial://PORT` | a serial port (`?baud=`, `data_bits`, `parity`, `stop_bits`, `flow`); packets are stream chunks |
-//! | `v4l2:///dev/video10` | video frames into a V4L2 device through GStreamer (Linux, feature `v4l2`; `?width=`, `height`, `format`, `fps`, `output`) |
+//! | `v4l2:///dev/video10` | video frames into a V4L2 device such as v4l2loopback (Linux; `?width=`, `height`, `format`, `fps`, `output`) |
 //!
 //! Other schemes are added with [`register`].
 
@@ -24,7 +24,7 @@ mod mem;
 mod serial;
 mod tcp;
 mod udp;
-#[cfg(all(target_os = "linux", feature = "v4l2"))]
+#[cfg(target_os = "linux")]
 mod v4l2;
 
 use std::collections::HashMap;
@@ -93,23 +93,17 @@ fn registry() -> &'static RwLock<HashMap<String, Factory>> {
                 ))
             }),
         );
-        #[cfg(all(target_os = "linux", feature = "v4l2"))]
+        #[cfg(target_os = "linux")]
         m.insert(
             "v4l2".into(),
             Arc::new(|e| Ok(Arc::new(v4l2::V4l2::open(e)?) as Arc<dyn Transport>)),
         );
-        #[cfg(not(all(target_os = "linux", feature = "v4l2")))]
+        #[cfg(not(target_os = "linux"))]
         m.insert(
             "v4l2".into(),
             Arc::new(|_| {
                 Err(Error::Config(
-                    if cfg!(target_os = "linux") {
-                        "v4l2:// needs hilspy built with the `v4l2` feature (GStreamer); \
-                         see the README, Cameras"
-                    } else {
-                        "v4l2:// (Video4Linux) is only available on Linux"
-                    }
-                    .into(),
+                    "v4l2:// (Video4Linux) is only available on Linux".into(),
                 ))
             }),
         );
@@ -152,20 +146,13 @@ pub fn open(url: &str) -> Result<Arc<dyn Transport>> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(all(target_os = "linux", feature = "v4l2")))]
+    #[cfg(not(target_os = "linux"))]
     #[test]
-    fn v4l2_without_the_feature_says_how_to_get_it() {
+    fn v4l2_is_linux_only() {
         let err = super::open("v4l2:///dev/video10")
             .err()
             .unwrap()
             .to_string();
-        assert!(
-            err.contains(if cfg!(target_os = "linux") {
-                "feature"
-            } else {
-                "Linux"
-            }),
-            "{err}"
-        );
+        assert!(err.contains("Linux"), "{err}");
     }
 }

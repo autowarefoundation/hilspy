@@ -30,9 +30,8 @@ sysinfo = { workspace = true, optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 socketcan.workspace = true
 libc = "0.2"
-gstreamer = { workspace = true, optional = true }
-gstreamer-app = { workspace = true, optional = true }
-gstreamer-video = { workspace = true, optional = true }
+# v4l2://: JPEG and PNG frames.
+image.workspace = true
 
 [features]
 default = ["otlp"]
@@ -40,10 +39,8 @@ default = ["otlp"]
 # with the host's CPU and memory load (see `telemetry`). Without it the
 # metrics go to whatever global meter provider the program installs.
 otlp = ["dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:sysinfo"]
-# v4l2:// on Linux: frames through GStreamer into a V4L2 device
-# (v4l2loopback). Off by default: it links the system GStreamer libraries,
-# which the manylinux wheels cannot carry.
-v4l2 = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video"]
+# Kept so that builds which name it still work: v4l2:// is always in on Linux.
+v4l2 = []
 
 [build-dependencies]
 prost-build.workspace = true

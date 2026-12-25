@@ -1,17 +1,19 @@
-"""v4l2:// (Linux, built with the ``v4l2`` feature).
+"""v4l2:// (Linux).
 
 The device tests run when ``HILSPY_TEST_V4L2`` names a v4l2loopback device,
 e.g.::
 
-    uv run --group setup tools/setup_host.py --build    # /dev/video10
-    HILSPY_TEST_V4L2=/dev/video10 uv run --no-sync pytest tests/test_v4l2.py
+    uv run --group setup tools/setup_host.py             # /dev/video10
+    HILSPY_TEST_V4L2=/dev/video10 uv run pytest tests/test_v4l2.py
 """
 
 from __future__ import annotations
 
 import os
 import select
+import struct
 import time
+import zlib
 
 import pytest
 
@@ -23,7 +25,7 @@ needs_device = pytest.mark.skipif(not DEVICE, reason="HILSPY_TEST_V4L2 is not se
 
 
 def test_a_missing_device_or_feature_is_an_error() -> None:
-    # Without the feature (or off Linux) the scheme says how to get it.
+    # On Linux the device is missing; elsewhere the scheme is.
     with pytest.raises(hilspy.Error):
         hilspy.open("v4l2:///nonexistent/video0?width=4&height=2")
 
@@ -90,8 +92,7 @@ def test_a_capture_client_finds_a_camera_before_the_first_send() -> None:
         frame = read_frame(DEVICE, w * h * 2)
         assert all(y <= 20 for y in frame[0::2])
         assert all(abs(c - 128) <= 2 for c in frame[1::2])
-    # And it closes, with no frame of its own sent (one frame alone left
-    # v4l2sink unable to stop).
+    # And it closes, with no frame of its own sent.
 
 
 @needs_device
@@ -100,3 +101,39 @@ def test_closes_after_a_single_frame() -> None:
     w, h = 64, 48
     with hilspy.open(f"v4l2://{DEVICE}?format=YUY2&width={w}&height={h}") as camera:
         camera.send(Message(data=bytes(w * h * 2)))
+
+
+def png(w: int, h: int, rgb: tuple[int, int, int]) -> bytes:
+    """A one-color 8-bit RGB PNG."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    rows = b"".join(b"\0" + bytes(rgb) * w for _ in range(h))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+@needs_device
+def test_png_frames_are_decoded_and_scaled() -> None:
+    assert DEVICE
+    w, h = 64, 48
+    with hilspy.open(f"v4l2://{DEVICE}?format=png&width={w}&height={h}") as camera:
+        streaming = camera.every(1 / 30, Message(data=png(16, 8, (255, 255, 255))))
+        try:
+            deadline = time.monotonic() + 5
+            while True:  # past the black frame of the open
+                frame = read_frame(DEVICE, w * h * 2)
+                if all(y >= 230 for y in frame[0::2]) or time.monotonic() > deadline:
+                    break
+        finally:
+            streaming.stop()
+        assert all(y >= 230 for y in frame[0::2])
+        with pytest.raises(hilspy.Error):
+            camera.send(Message(data=b"not a png"))
+        camera.send(Message(data=png(16, 8, (0, 0, 0))))  # and it still sends

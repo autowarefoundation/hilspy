@@ -139,25 +139,25 @@ deadlocking. A Python exception raised in a plugin travels through the core as
 * `serial://`: the `serialport` crate (built without libudev, so wheels need
   no system library); a reader and a cloned writer handle, reads in 100 ms
   slices so close is noticed; packets are stream chunks like TCP's.
-* `v4l2://` (`transport/v4l2.rs`, Linux, feature `v4l2`): gstreamer-rs
-  `appsrc` (live, timestamped on push, blocking at two frames in flight) `!
-  [jpegdec|pngdec] ! videoconvert ! videoscale ! capsfilter(output) !
-  v4l2sink sync=false`, one packet per frame. Raw frames are checked against
-  `VideoInfo` (tightly packed planes are copied to its strides and
-  offsets); the appsrc queue is bounded for JPEG / PNG too (8 MiB). Opening the device fails at `open`; later pipeline errors are
-  popped from the bus and fail the next send, and every send after. It
-  receives nothing. The feature is off by default because it links the
-  system GStreamer, which manylinux wheels cannot carry; without it the
-  scheme reports how to build it. `tools/setup_host.py` (ansible-runner,
+* `v4l2://` (`transport/v4l2/`, Linux): one packet per frame, no system
+  library. `frame.rs` converts a raw frame (tightly packed, or in
+  GStreamer's padded layout) or a JPEG / PNG (the `image` crate, scaled
+  with a triangle filter) through RGB8 into the output format (YUV BT.601,
+  video range). `device.rs` sets the format with `VIDIOC_S_FMT` and queues
+  every frame through two memory-mapped buffers (`REQBUFS`, `QBUF`/`DQBUF`,
+  `STREAMON` once, `STREAMOFF` on close), as `v4l2sink` does: v4l2loopback
+  0.12 makes no output of a device again once a `write()` writer closed it.
+  Opening writes a black frame, so a client started first finds a camera.
+  A device that refuses the format fails at `open`; a frame of the wrong
+  size or an image that does not decode fails its own send only. It
+  receives nothing. `tools/setup_host.py` (ansible-runner,
   `hilspy/ansible/v4l2loopback.yml`) prepares an amd64 or arm64 host: the
   running kernel's own v4l2loopback module, or without one its headers
   (`/lib/modules/<release>/build`, else the first of
   `linux-headers-<release>`, `nvidia-l4t-kernel-headers` (Jetson),
   `raspberrypi-kernel-headers` that apt knows) before DKMS, packages, the
   persistent v4l2loopback configuration (reloaded only when the loaded
-  devices' labels differ) and the `video` group; with `--build` the script
-  then rebuilds the checkout with the feature (`uv sync`, outside the
-  playbook, which only provisions the host).
+  devices' labels differ) and the `video` group.
 * `file://`: replay in 64 KiB chunks (ends at EOF, or `?follow`), or record
   packet bytes (`?write`, `?append`).
 

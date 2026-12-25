@@ -1,7 +1,7 @@
 """Stand in for a camera: stream rendered frames into a v4l2loopback device.
 
-uv run --group setup tools/setup_host.py --build     # once: /dev/video10, v4l2 feature
-uv run --no-sync python examples/camera_simulator.py v4l2:///dev/video10
+uv run --group setup tools/setup_host.py     # once: /dev/video10
+uv run python examples/camera_simulator.py v4l2:///dev/video10
 
 Any V4L2 client then sees a camera (`ffplay /dev/video10`, a browser, a ROS
 camera driver). In a scenario, send the simulator's camera image instead.

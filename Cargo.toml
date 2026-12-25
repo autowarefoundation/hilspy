@@ -32,10 +32,8 @@ prost = "0.14"
 prost-build = "0.14"
 prost-reflect = { version = "0.16", features = ["text-format"] }
 protox = "0.10"
-# v4l2:// (feature `v4l2`, Linux). 0.24: 0.25 needs Rust 1.92.
-gstreamer = "0.24"
-gstreamer-app = "0.24"
-gstreamer-video = "0.24"
+# v4l2:// (Linux): JPEG and PNG frames.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # Metrics (telemetry). The SDK and the OTLP/HTTP exporter (blocking reqwest,
 # no TLS: the wheels link no OpenSSL) are behind hilspy-core's `otlp`.
 opentelemetry = { version = "0.33", default-features = false, features = ["metrics"] }
