@@ -646,7 +646,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hilspy-core"
-version = "0.19.4"
+version = "0.19.5"
 dependencies = [
  "afibex",
  "asomeip",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "hilspy-python"
-version = "0.19.4"
+version = "0.19.5"
 dependencies = [
  "hilspy-core",
  "pyo3",
