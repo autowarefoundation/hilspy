@@ -57,7 +57,6 @@ def test_dashboard_only_pulls(setup_host: ModuleType, monkeypatch: pytest.Monkey
     "argv",
     [
         ["--no-v4l2"],
-        ["--dashboard", "--no-v4l2", "--build"],
         ["--dashboard-version", "1.0.0"],
         ["--vcan", "vcan0:canfd"],
         ["--vcan", ":fd"],

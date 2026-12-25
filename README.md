@@ -25,7 +25,7 @@ with hilspy.open("can://vcan0", "dbc:vehicle.dbc") as ecu:
 | `file://path` | replay a recording; `?write` / `?append` records one |
 | `file://drive.blf`, `drive.asc`, `drive.log?format=candump` | CAN logs (Vector BLF/ASC, candump) with identifiers and times; `?realtime` replays them as recorded, `?write` records |
 | `serial:///dev/ttyUSB0` | serial port (`?baud=115200`, `data_bits`, `parity`, `stop_bits`, `flow`); `serial://COM3` on Windows |
-| `v4l2:///dev/video10` | camera frames into a V4L2 device (v4l2loopback) through GStreamer (`?width=`, `height`, `format`, `fps`, `output`); Linux, built with the `v4l2` feature, see [Cameras](#cameras-v4l2loopback) |
+| `v4l2:///dev/video10` | camera frames into a V4L2 device (v4l2loopback) (`?width=`, `height`, `format`, `fps`, `output`); Linux, see [Cameras](#cameras-v4l2loopback) |
 
 | Codec | |
 | --- | --- |
@@ -43,10 +43,8 @@ with hilspy.open("can://vcan0", "dbc:vehicle.dbc") as ecu:
 
 Python 3.10+. One abi3 wheel per platform serves every Python version; wheels
 are built for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows x64.
-`can://` (SocketCAN) is Linux-only; every other transport and codec works everywhere.
-`v4l2://` (Linux) links the system GStreamer, so the published wheels leave it
-out: build from source with the `v4l2` feature
-([Cameras](#cameras-v4l2loopback) has a setup command that does it).
+`can://` (SocketCAN) and `v4l2://` (cameras) are Linux-only; every other
+transport and codec works everywhere.
 
 ```sh
 pip install hilspy
@@ -588,9 +586,9 @@ take their correction tables from the
 
 `v4l2://DEVICE` turns sent frames into a camera that any V4L2 client sees
 (a browser, OpenCV, a ROS camera driver, `ffplay /dev/video10`): each packet
-is one frame, pushed through `appsrc ! videoconvert ! videoscale ! v4l2sink`
-([gstreamer-rs](https://crates.io/crates/gstreamer)) into a
-[v4l2loopback](https://github.com/umlaeute/v4l2loopback) device.
+is one frame, converted in Rust and queued through memory-mapped buffers
+into a [v4l2loopback](https://github.com/umlaeute/v4l2loopback) device. It
+needs no library on the host: the published Linux wheels have it.
 
 ```python
 camera = hilspy.open("v4l2:///dev/video10?width=640&height=480&fps=30")
@@ -601,38 +599,37 @@ jpeg_camera.send(hilspy.Message(data=open("frame.jpg", "rb").read()))
 
 | Option | |
 | --- | --- |
-| `format` | what a packet holds: a GStreamer raw format (`RGB`, the default, `BGR`, `RGBA`, `BGRA`, `GRAY8`, `I420`, `NV12`, `YUY2`, ...), or `jpeg` / `png` |
-| `width`, `height` | frame size; required for raw formats, a size to scale to for `jpeg` / `png` |
+| `format` | what a packet holds: a raw format (`RGB`, the default, `BGR`, `RGBA`, `BGRA`, `RGBx`, `BGRx`, `GRAY8`, `I420`, `NV12`, `YUY2`, `UYVY`), or `jpeg` / `png` |
+| `width`, `height` | frame size; required for raw formats, a size to scale to for `jpeg` / `png` (default: the first image's) |
 | `fps` | nominal rate in the caps (`30`, `30000/1001`); frames go out as sent, so the caller (or `every()`) paces them |
-| `output` | the raw format the device receives (default `YUY2`) |
+| `output` | the format the device receives: `YUY2` (the default, which browsers, OpenCV and ROS camera drivers read), `UYVY`, `RGB`, `BGR`, `GRAY8`, `I420`, `NV12` |
 
-Raw frames are tightly packed (a numpy image as is) or in GStreamer's padded
-layout; a frame of another size raises `hilspy.Error`, and so does the send
-after a pipeline error (a device that refuses the format, an image that does
-not decode). The channel receives nothing.
+YUV is BT.601 in the video range; `GRAY8` is full-range luma. Raw frames are
+tightly packed (a numpy image as is) or in GStreamer's padded layout; a frame
+of another size, or an image that does not decode, raises `hilspy.Error` for
+that send only. A device that refuses the format fails the open. The channel
+receives nothing.
 
 Opening the channel sends the device a black frame of the given size. A
 v4l2loopback device is a camera to its clients only from its first frame on,
 so a client started before the first send (a camera driver launched ahead
 of a simulation) still finds a camera. `jpeg` / `png` without `width` and
-`height` have no size to make one in, so they send none.
+`height` have no size to make one in: the device is set up with the first
+image's size when it is sent.
 
-The feature links the system GStreamer, so it is not in the published
-wheels. It works on amd64 and arm64 Linux alike (CI tests both).
+It works on amd64 and arm64 Linux alike (CI tests both).
 `tools/setup_host.py` sets a Debian / Ubuntu host (x86_64 or aarch64) up with
 [ansible-runner](https://ansible.readthedocs.io/projects/runner/) (playbook
 `hilspy/ansible/v4l2loopback.yml`, see [Host setup
-playbooks](#host-setup-playbooks)): GStreamer and v4l2loopback are
-installed, the devices are created now and at every boot
+playbooks](#host-setup-playbooks)): v4l2loopback is installed, the devices are created now and at every boot
 (`/etc/modprobe.d/hilspy-v4l2loopback.conf`, labels `hilspy camera N`,
-`exclusive_caps=1` so browsers list them), you join the `video` group and,
-with `--build`, this checkout is rebuilt with the feature:
+`exclusive_caps=1` so browsers list them) and you join the `video` group:
 
 ```sh
-uv run --group setup tools/setup_host.py --build              # /dev/video10
+uv run --group setup tools/setup_host.py                      # /dev/video10
 uv run --group setup tools/setup_host.py --devices 2 --first 20 --label "sim camera"
 uv run --group setup tools/setup_host.py --check              # show what would change
-uv run --no-sync python examples/camera_simulator.py v4l2:///dev/video10
+uv run python examples/camera_simulator.py v4l2:///dev/video10
 ```
 
 The kernel's own v4l2loopback module is used where it has one (Ubuntu's
@@ -643,10 +640,6 @@ amd64 and arm64, Ubuntu for Raspberry Pi, Raspberry Pi OS bookworm),
 `raspberrypi-kernel-headers` on older Raspberry Pi OS; headers already at
 `/lib/modules/$(uname -r)/build` (a vendor BSP) are used as they are.
 `sudo` does the system changes (its password is asked for when needed).
-After `--build`, use `uv run --no-sync` (or rebuild with
-`MATURIN_PEP517_ARGS="--features v4l2" uv sync --reinstall-package hilspy`):
-a plain `uv sync` after a Rust change builds without the feature. Outside a
-checkout: `MATURIN_PEP517_ARGS="--features v4l2" pip install hilspy --no-binary hilspy`.
 
 ### Metrics and dashboard (OpenTelemetry, Prometheus, Perses)
 
@@ -739,7 +732,7 @@ variables are the interface.
 | Playbook | Variables | Sets up |
 | --- | --- | --- |
 | `vcan.yml` | `vcan_interfaces: [{name: vcan0, fd: true}, ...]` | the `vcan` module and the interfaces, brought to the list on every run and at boot (`hilspy-vcan.service`): a deleted, down or wrong-MTU interface is put back, one dropped from the list is deleted, and a name of an interface of another kind (a CAN adapter) is refused before anything changes |
-| `v4l2loopback.yml` | `v4l2loopback_count`, `v4l2loopback_first`, `v4l2loopback_label`, or `v4l2loopback_numbers: [10, 12]` with `v4l2loopback_labels: [front, rear]`; `v4l2loopback_exclusive_caps`, `hilspy_user`, `hilspy_build` | GStreamer, v4l2loopback and its devices, the `video` group |
+| `v4l2loopback.yml` | `v4l2loopback_count`, `v4l2loopback_first`, `v4l2loopback_label`, or `v4l2loopback_numbers: [10, 12]` with `v4l2loopback_labels: [front, rear]`; `v4l2loopback_exclusive_caps`, `hilspy_user` | v4l2loopback and its devices, the `video` group |
 
 Run them on `localhost` with `ansible_python_interpreter: /usr/bin/python3`
 (the apt bindings) and `become` (sudo).
@@ -753,7 +746,7 @@ uv run python examples/gnss_simulator.py "tcp://127.0.0.1:28784?listen"
 uv run python examples/gnss_simulator.py "file://sim.sbf?write" --seconds 5
 uv run python examples/sbf_dump.py file://sim.sbf
 uv run python examples/multi_bus.py                                # asyncio: CAN + GNSS at once
-uv run --no-sync python examples/camera_simulator.py v4l2:///dev/video10   # see Cameras
+uv run python examples/camera_simulator.py v4l2:///dev/video10   # see Cameras
 ```
 
 ## Development
@@ -763,8 +756,7 @@ uv sync                                 # build + dev dependencies (cantools for
 cargo test -p hilspy-core               # Rust unit tests
 uv run pytest                           # Python tests
 HILSPY_TEST_VCAN=vcan0 uv run pytest tests/test_socketcan.py   # needs a vcan interface
-cargo test -p hilspy-core --features v4l2                      # needs the GStreamer dev packages
-HILSPY_TEST_V4L2=/dev/video10 uv run --no-sync pytest tests/test_v4l2.py  # after setup_host.py --build
+HILSPY_TEST_V4L2=/dev/video10 uv run pytest tests/test_v4l2.py   # after tools/setup_host.py
 uv run pre-commit run --all-files       # ruff, mypy, cargo fmt, clippy
 ```
 

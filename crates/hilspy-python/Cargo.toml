@@ -18,4 +18,5 @@ pyo3 = { workspace = true, features = ["abi3-py310"] }
 
 [features]
 extension-module = ["pyo3/extension-module"]
+# Kept so that builds which name it still work: v4l2:// is always in on Linux.
 v4l2 = ["hilspy-core/v4l2"]

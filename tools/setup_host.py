@@ -5,15 +5,14 @@ Runs the playbooks the hilspy wheel ships (``python/hilspy/ansible/``) on
 localhost through ansible-runner::
 
     uv run --group setup tools/setup_host.py                 # /dev/video10
-    uv run --group setup tools/setup_host.py --devices 2 --build
+    uv run --group setup tools/setup_host.py --devices 2
     uv run --group setup tools/setup_host.py --vcan vcan0:fd --vcan vcan1
     uv run --group setup tools/setup_host.py --vcan vcan0 --no-v4l2   # only vcan
     uv run --group setup tools/setup_host.py --dashboard     # and docker pull
     uv run tools/setup_host.py --dashboard --no-v4l2         # only docker pull
 
-``v4l2loopback.yml`` installs GStreamer and v4l2loopback (Debian / Ubuntu),
-creates the devices now and at every boot, adds you to the ``video`` group
-and, with ``--build``, rebuilds this checkout with the ``v4l2`` feature.
+``v4l2loopback.yml`` installs v4l2loopback (Debian / Ubuntu), creates the
+devices now and at every boot and adds you to the ``video`` group.
 ``vcan.yml`` (``--vcan NAME[:fd]``, repeatable) creates virtual CAN
 interfaces now and at every boot, ``:fd`` ones with the CAN FD MTU. ``sudo``
 is used for the system changes; its password is asked for once, when needed.
@@ -65,7 +64,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="advertise capture and output at once (exclusive_caps=0); browsers then miss them",
     )
-    p.add_argument("--build", action="store_true", help="rebuild this checkout with `v4l2`")
     p.add_argument("--check", action="store_true", help="show what would change, change nothing")
     p.add_argument("--skip-tags", help="ansible tags to skip: packages, module")
     p.add_argument(
@@ -93,8 +91,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     names = [i["name"] for i in args.vcan]
     if len(set(names)) != len(names):
         p.error("--vcan names an interface twice")
-    if args.no_v4l2 and args.build:
-        p.error("--build needs the v4l2 setup (GStreamer), drop --no-v4l2")
     if args.dashboard_version and not args.dashboard:
         p.error("--dashboard-version goes with --dashboard")
     return args
@@ -115,19 +111,7 @@ def extravars(args: argparse.Namespace) -> dict[str, Any]:
         "v4l2loopback_label": args.label,
         "v4l2loopback_exclusive_caps": not args.no_exclusive_caps,
         "hilspy_user": os.environ.get("SUDO_USER") or getpass.getuser(),
-        "hilspy_build": args.build,
     }
-
-
-def build() -> int:
-    """Rebuild this checkout's extension with the `v4l2` feature."""
-    uv = os.environ.get("UV") or shutil.which("uv")
-    if not uv:
-        sys.exit("--build needs uv (https://docs.astral.sh/uv/)")
-    env = {**os.environ, "MATURIN_PEP517_ARGS": "--features v4l2"}
-    return subprocess.run(
-        [uv, "sync", "--reinstall-package", "hilspy"], cwd=ROOT, env=env
-    ).returncode
 
 
 def dashboard_image(tag: str | None = None) -> str:
@@ -230,12 +214,9 @@ def setup_vcan(args: argparse.Namespace, runner: Runner) -> int:
 
 
 def setup_v4l2(args: argparse.Namespace, runner: Runner) -> int:
-    """Run the v4l2loopback playbook (and with ``--build``, rebuild)."""
+    """Run the v4l2loopback playbook."""
     rc = runner.run("v4l2loopback.yml", extravars(args))
     if rc != 0 or args.check:
-        return rc
-    # After the playbook: it installed the GStreamer development packages.
-    if args.build and (rc := build()) != 0:
         return rc
     first = f"/dev/video{args.first}"
     print(f"\nready: hilspy.open('v4l2://{first}?width=640&height=480')")

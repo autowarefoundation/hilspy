@@ -1,6 +1,5 @@
 # Prepares a Debian / Ubuntu host for hilspy's v4l2:// transport:
-# GStreamer, v4l2loopback devices (now and at every boot), the video group,
-# and optionally what building hilspy with the `v4l2` feature needs.
+# v4l2loopback devices (now and at every boot) and the video group.
 # It ships in the hilspy wheel (hilspy/ansible/), so a program that only
 # installs hilspy can run it: tools/setup_host.py does from a checkout, and
 # autoware_carla_scenario's `scenario-hils --setup` with the devices its
@@ -9,7 +8,9 @@
 # The variables below are its options. The devices are /dev/video<first> on
 # (count of them), labelled "<label> N"; v4l2loopback_numbers and
 # v4l2loopback_labels set them one by one instead (lists of the same length:
-# the numbers need not be consecutive).
+# the numbers need not be consecutive). hilspy_build, which installed what a
+# source build with GStreamer needed, is accepted and does nothing: v4l2://
+# needs no library since hilspy 0.19.5.
 - name: v4l2loopback cameras for hilspy
   hosts: all
   become: true
@@ -19,7 +20,6 @@
     v4l2loopback_label: hilspy camera
     v4l2loopback_exclusive_caps: true
     hilspy_user: ""
-    hilspy_build: false
     v4l2loopback_numbers: "{{ range(v4l2loopback_first | int, v4l2loopback_first | int + v4l2loopback_count | int) | list }}"
     v4l2loopback_labels: "{{ [v4l2loopback_label ~ ' '] | product(v4l2loopback_numbers | map('string')) | map('join') | list }}"
   tasks:
@@ -113,14 +113,10 @@
         name: v4l2loopback-utils
         install_recommends: false
 
-    - name: Install GStreamer
+    - name: Install v4l-utils (v4l2-ctl, to look at the devices)
       tags: [packages]
       ansible.builtin.apt:
-        name:
-          - v4l-utils
-          - gstreamer1.0-tools
-          - gstreamer1.0-plugins-base
-          - gstreamer1.0-plugins-good
+        name: v4l-utils
 
     - name: Look for the videodev module v4l2loopback needs
       tags: [packages, module]
@@ -135,16 +131,6 @@
       when: videodev.rc != 0
       ansible.builtin.apt:
         name: "linux-modules-extra-{{ ansible_facts['kernel'] }}"
-
-    - name: Install what building hilspy with the v4l2 feature needs
-      tags: [packages, build]
-      when: hilspy_build | bool
-      ansible.builtin.apt:
-        name:
-          - build-essential
-          - pkg-config
-          - libgstreamer1.0-dev
-          - libgstreamer-plugins-base1.0-dev
 
     - name: Configure the v4l2loopback devices
       tags: [module]
