@@ -1,0 +1,168 @@
+{
+  "name": "Vcu",
+  "description": "Vehicle control: switches modes and moves the vehicle (a simple point mass).",
+  "step": 0.01,
+  "initial": "Off",
+  "variables": [
+    {
+      "name": "ignition",
+      "causality": "input",
+      "type": "Boolean",
+      "description": "The start button"
+    },
+    {
+      "name": "DriveRequest.Enable",
+      "causality": "input",
+      "type": "Boolean"
+    },
+    {
+      "name": "DriveRequest.TargetSpeed",
+      "causality": "input",
+      "type": "Float64",
+      "unit": "km/h"
+    },
+    {
+      "name": "DriveRequest.rx_age",
+      "causality": "input",
+      "type": "Float64",
+      "unit": "s",
+      "description": "Time since the last DriveRequest"
+    },
+    {
+      "name": "BrakeState.Pressure",
+      "causality": "input",
+      "type": "Float64",
+      "unit": "bar"
+    },
+    {
+      "name": "VehicleState.Speed",
+      "causality": "output",
+      "type": "Float64",
+      "unit": "km/h"
+    },
+    {
+      "name": "VehicleState.Mode",
+      "causality": "output",
+      "type": "Enumeration",
+      "items": [
+        {
+          "name": "Off",
+          "value": 0
+        },
+        {
+          "name": "Standby",
+          "value": 1
+        },
+        {
+          "name": "Drive",
+          "value": 2
+        },
+        {
+          "name": "SafeStop",
+          "value": 3
+        }
+      ]
+    },
+    {
+      "name": "acceleration",
+      "causality": "local",
+      "type": "Float64",
+      "unit": "km/h/s"
+    },
+    {
+      "name": "max_acceleration",
+      "causality": "parameter",
+      "type": "Float64",
+      "start": 12.0,
+      "unit": "km/h/s"
+    },
+    {
+      "name": "request_timeout",
+      "causality": "parameter",
+      "type": "Float64",
+      "start": 0.1,
+      "unit": "s"
+    }
+  ],
+  "states": [
+    {
+      "id": "Off",
+      "x": -120,
+      "y": 130,
+      "w": 150,
+      "h": 80,
+      "entry": "VehicleState.Mode = \"Off\"; acceleration = 0.0"
+    },
+    {
+      "id": "On",
+      "x": 270,
+      "y": 40,
+      "w": 640,
+      "h": 350,
+      "initial": "Standby",
+      "during": "acceleration -= BrakeState.Pressure * 0.6;\nVehicleState.Speed = clamp(VehicleState.Speed + acceleration * 0.01, 0.0, 250.0)"
+    },
+    {
+      "id": "Standby",
+      "x": 300,
+      "y": 110,
+      "w": 190,
+      "h": 90,
+      "parent": "On",
+      "entry": "VehicleState.Mode = \"Standby\"; acceleration = 0.0",
+      "during": "acceleration = -2.0"
+    },
+    {
+      "id": "Drive",
+      "x": 680,
+      "y": 110,
+      "w": 200,
+      "h": 90,
+      "parent": "On",
+      "entry": "VehicleState.Mode = \"Drive\"",
+      "during": "acceleration = clamp(DriveRequest.TargetSpeed - VehicleState.Speed, -8.0, max_acceleration)"
+    },
+    {
+      "id": "SafeStop",
+      "x": 680,
+      "y": 280,
+      "w": 200,
+      "h": 80,
+      "parent": "On",
+      "entry": "VehicleState.Mode = \"SafeStop\"",
+      "during": "acceleration = -20.0"
+    }
+  ],
+  "transitions": [
+    {
+      "from": "Off",
+      "to": "On",
+      "guard": "ignition"
+    },
+    {
+      "from": "On",
+      "to": "Off",
+      "guard": "!ignition && VehicleState.Speed < 0.1"
+    },
+    {
+      "from": "Standby",
+      "to": "Drive",
+      "guard": "DriveRequest.Enable"
+    },
+    {
+      "from": "Drive",
+      "to": "SafeStop",
+      "guard": "DriveRequest.rx_age > request_timeout"
+    },
+    {
+      "from": "Drive",
+      "to": "Standby",
+      "guard": "!DriveRequest.Enable"
+    },
+    {
+      "from": "SafeStop",
+      "to": "Standby",
+      "guard": "VehicleState.Speed < 0.1 && DriveRequest.rx_age < request_timeout"
+    }
+  ]
+}

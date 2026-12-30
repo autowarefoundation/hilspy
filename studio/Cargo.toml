@@ -1,0 +1,35 @@
+[package]
+name = "hilspy-studio"
+description = "The page of hilspy.studio: an editor and viewer of virtual ECUs, compiled to WebAssembly"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace: nothing of the page goes into the library's lock file.
+[workspace]
+
+[dependencies]
+hilspy-chart = { path = "../crates/hilspy-chart" }
+leptos = { version = "0.8", features = ["csr"] }
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+js-sys = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# tools/build_studio.py installs the wasm-bindgen of exactly this version.
+wasm-bindgen = "=0.2.131"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob", "DomRect", "Element", "Event", "EventSource", "File", "FileList",
+    "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "HtmlSelectElement",
+    "HtmlTextAreaElement", "KeyboardEvent", "MessageEvent", "MouseEvent", "PointerEvent",
+    "SvgsvgElement", "Url", "WheelEvent", "Window",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

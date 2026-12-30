@@ -10,6 +10,7 @@
 //! | `ubx` | u-blox UBX frames <-> messages (`NAV-PVT`, ...) |
 //! | `rtcm` | RTCM 3 frames <-> messages (`1005`, `1077`, ...) |
 //! | `someip:FILE` | SOME/IP messages <-> the methods, events and fields of FIBEX services (options `client_id`, `decode_choices`) |
+//! | `json` | JSON lines `{"name": ..., "fields": {...}}` <-> messages (the `ecu://` transport) |
 //! | `lidar:MODEL` | LiDAR data packets <-> point clouds (Hesai, Velodyne, or a profile file) |
 //!
 //! Other codecs are added with [`register`].
@@ -17,6 +18,7 @@
 mod dbc;
 mod e2e;
 mod fibex;
+pub(crate) mod json;
 mod lidar;
 mod nmea;
 mod raw;
@@ -77,6 +79,10 @@ fn registry() -> &'static RwLock<HashMap<String, Factory>> {
             Arc::new(|s| Ok(Box::new(dbc::Dbc::open(s)?) as Box<dyn Codec>)),
         );
         m.insert("fibex".into(), Arc::new(fibex::open));
+        m.insert(
+            "json".into(),
+            Arc::new(|s| Ok(Box::new(json::Json::open(s)?) as Box<dyn Codec>)),
+        );
         m.insert(
             "lidar".into(),
             Arc::new(|s| Ok(Box::new(lidar::Lidar::open(s)?) as Box<dyn Codec>)),

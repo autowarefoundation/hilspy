@@ -1,0 +1,175 @@
+{
+  "name": "Brake",
+  "description": "Brake: builds and releases pressure, and holds the vehicle at rest.",
+  "step": 0.01,
+  "initial": "Working",
+  "variables": [
+    {
+      "name": "broken",
+      "causality": "input",
+      "type": "Boolean",
+      "description": "Inject a pressure loss"
+    },
+    {
+      "name": "DriveRequest.Brake",
+      "causality": "input",
+      "type": "Float64",
+      "unit": "%"
+    },
+    {
+      "name": "DriveRequest.rx_age",
+      "causality": "input",
+      "type": "Float64",
+      "unit": "s"
+    },
+    {
+      "name": "VehicleState.Speed",
+      "causality": "input",
+      "type": "Float64",
+      "unit": "km/h"
+    },
+    {
+      "name": "VehicleState.Mode",
+      "causality": "input",
+      "type": "Enumeration",
+      "items": [
+        {
+          "name": "Off",
+          "value": 0
+        },
+        {
+          "name": "Standby",
+          "value": 1
+        },
+        {
+          "name": "Drive",
+          "value": 2
+        },
+        {
+          "name": "SafeStop",
+          "value": 3
+        }
+      ]
+    },
+    {
+      "name": "BrakeState.Pressure",
+      "causality": "output",
+      "type": "Float64",
+      "unit": "bar"
+    },
+    {
+      "name": "BrakeState.Status",
+      "causality": "output",
+      "type": "Enumeration",
+      "items": [
+        {
+          "name": "Released",
+          "value": 0
+        },
+        {
+          "name": "Applying",
+          "value": 1
+        },
+        {
+          "name": "Holding",
+          "value": 2
+        },
+        {
+          "name": "Fault",
+          "value": 3
+        }
+      ]
+    },
+    {
+      "name": "demand",
+      "causality": "local",
+      "type": "Float64",
+      "unit": "bar"
+    },
+    {
+      "name": "rate",
+      "causality": "parameter",
+      "type": "Float64",
+      "start": 300.0,
+      "unit": "bar/s"
+    }
+  ],
+  "states": [
+    {
+      "id": "Working",
+      "x": 30,
+      "y": 40,
+      "w": 680,
+      "h": 330,
+      "initial": "Released",
+      "during": "demand = if DriveRequest.rx_age > 0.1 { 0.0 } else { DriveRequest.Brake };\nBrakeState.Pressure = BrakeState.Pressure + clamp(demand - BrakeState.Pressure, -rate * 0.01, rate * 0.01)"
+    },
+    {
+      "id": "Released",
+      "x": 70,
+      "y": 130,
+      "w": 170,
+      "h": 80,
+      "parent": "Working",
+      "entry": "BrakeState.Status = \"Released\""
+    },
+    {
+      "id": "Applying",
+      "x": 470,
+      "y": 130,
+      "w": 190,
+      "h": 80,
+      "parent": "Working",
+      "entry": "BrakeState.Status = \"Applying\""
+    },
+    {
+      "id": "Holding",
+      "x": 270,
+      "y": 270,
+      "w": 190,
+      "h": 80,
+      "parent": "Working",
+      "entry": "BrakeState.Status = \"Holding\""
+    },
+    {
+      "id": "Fault",
+      "x": 880,
+      "y": 150,
+      "w": 160,
+      "h": 80,
+      "entry": "BrakeState.Status = \"Fault\"; BrakeState.Pressure = 0.0"
+    }
+  ],
+  "transitions": [
+    {
+      "from": "Released",
+      "to": "Applying",
+      "guard": "demand > 1.0"
+    },
+    {
+      "from": "Applying",
+      "to": "Released",
+      "guard": "demand <= 1.0 && BrakeState.Pressure < 1.0"
+    },
+    {
+      "from": "Applying",
+      "to": "Holding",
+      "guard": "VehicleState.Speed < 0.1 && BrakeState.Pressure > 20.0"
+    },
+    {
+      "from": "Holding",
+      "to": "Released",
+      "guard": "demand <= 1.0"
+    },
+    {
+      "from": "Working",
+      "to": "Fault",
+      "guard": "broken"
+    },
+    {
+      "from": "Fault",
+      "to": "Working",
+      "guard": "!broken && after(0.5)"
+    }
+  ]
+}

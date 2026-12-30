@@ -210,6 +210,7 @@ impl Channel {
         );
         let codec = codec::open(codec, options)?;
         let transport = transport::open(url)?;
+        transport.start(clock.as_ref())?;
         Ok(Self::build(transport, codec, clock, metrics))
     }
 

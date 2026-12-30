@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/hilspy-core", "crates/hilspy-python"]
+members = ["crates/hilspy-chart", "crates/hilspy-core", "crates/hilspy-python"]
+# The web editor: WebAssembly, with its own lock file (tools/build_studio.py).
+exclude = ["studio"]
 
 [workspace.package]
 version = "0.19.5"
@@ -10,6 +12,7 @@ license = "Apache-2.0"
 repository = "https://github.com/autowarefoundation/hilspy"
 
 [workspace.dependencies]
+hilspy-chart = { path = "crates/hilspy-chart" }
 hilspy-core = { path = "crates/hilspy-core" }
 can-dbc = "10.0.0"
 afibex = "0.11"
@@ -32,6 +35,11 @@ prost = "0.14"
 prost-build = "0.14"
 prost-reflect = { version = "0.16", features = ["text-format"] }
 protox = "0.10"
+# ecu://: FMUs (FMI 2.0 and 3.0); state charts (syn parses the expressions).
+fmi-rs = "0.4"
+syn = { version = "2", default-features = false, features = ["full", "parsing"] }
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 # v4l2:// (Linux): JPEG and PNG frames.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # Metrics (telemetry). The SDK and the OTLP/HTTP exporter (blocking reqwest,

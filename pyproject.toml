@@ -11,7 +11,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 authors = [{ name = "Masaya Kataoka", email = "ms.kataoka@gmail.com" }]
-keywords = ["hils", "can", "socketcan", "vcan", "ethernet", "udp", "tcp", "serial", "dbc", "blf", "candump", "autosar", "e2e", "someip", "fibex", "sbf", "septentrio", "gnss", "nmea", "ublox", "rtcm", "lidar", "hesai", "velodyne", "opentelemetry", "prometheus"]
+keywords = ["hils", "can", "socketcan", "vcan", "ethernet", "udp", "tcp", "serial", "dbc", "blf", "candump", "autosar", "e2e", "someip", "fibex", "sbf", "septentrio", "gnss", "nmea", "ublox", "rtcm", "lidar", "hesai", "velodyne", "opentelemetry", "prometheus", "fmi", "fmu", "statechart"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -22,6 +22,10 @@ classifiers = [
     "Topic :: System :: Hardware",
     "Typing :: Typed",
 ]
+
+[project.optional-dependencies]
+# A C compiler for the state charts of ecu://, for machines without one.
+ecu = ["ziglang>=0.13"]
 
 [project.urls]
 Repository = "https://github.com/autowarefoundation/hilspy"
@@ -51,6 +55,11 @@ manifest-path = "crates/hilspy-python/Cargo.toml"
 python-source = "python"
 module-name = "hilspy._hilspy"
 features = ["extension-module"]
+# The page of hilspy.studio, built (tools/build_studio.py) and not committed.
+include = [
+    { path = "python/hilspy/studio/static/studio.js", format = ["sdist", "wheel"] },
+    { path = "python/hilspy/studio/static/studio_bg.wasm", format = ["sdist", "wheel"] },
+]
 
 [tool.uv]
 # Rebuild the extension when the Rust sources change.
@@ -59,6 +68,7 @@ cache-keys = [
     { file = "Cargo.toml" },
     { file = "crates/**/*.rs" },
     { file = "crates/**/Cargo.toml" },
+    { file = "crates/hilspy-chart/**/*.[ch]" },
 ]
 
 [tool.pytest.ini_options]
@@ -77,7 +87,7 @@ strict = true
 files = ["python/hilspy", "tests", "examples", "tools"]
 
 [[tool.mypy.overrides]]
-module = ["ansible_runner", "ansible_runner.*"]
+module = ["ansible_runner", "ansible_runner.*", "playwright", "playwright.*"]
 ignore_missing_imports = true
 
 [tool.ruff.lint.isort]

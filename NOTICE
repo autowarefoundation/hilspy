@@ -5,3 +5,8 @@ The LiDAR profiles in crates/hilspy-core/lidar/profiles/ contain channel
 angles, firing time offsets and packet layouts derived from tier4/nebula
 (https://github.com/tier4/nebula), licensed under the Apache License,
 Version 2.0, Copyright TIER IV, Inc.
+
+The FMI headers in crates/hilspy-chart/fmi3/ are those of the FMI standard
+(https://github.com/modelica/fmi-standard), licensed under the 2-Clause BSD
+License; the license is in each file. FMUs built from state charts contain
+code compiled with them.

@@ -12,9 +12,10 @@ they mean)::
 
 Transports: ``can://`` (SocketCAN), ``udp://``, ``tcp://``, ``mem://``
 (in-process), ``file://``, ``serial://``, ``v4l2://`` (camera frames into
-v4l2loopback; Linux, ``v4l2`` feature). Codecs: ``raw``, ``dbc:FILE``,
+v4l2loopback; Linux, ``v4l2`` feature), ``ecu://`` (virtual ECUs: FMUs and
+state charts; ``python -m hilspy.studio`` edits and shows them). Codecs: ``raw``, ``dbc:FILE``,
 ``fibex:FILE``, ``someip:FILE``, ``sbf``, ``nmea``, ``ubx``, ``rtcm``,
-``lidar:MODEL``. Add more with :func:`register_transport` and
+``lidar:MODEL``, ``json``. Add more with :func:`register_transport` and
 :func:`register_codec`.
 
 Several buses at once, with asyncio::

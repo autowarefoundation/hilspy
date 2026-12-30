@@ -11,6 +11,7 @@
 //! | `file://path` | replay a recording (`?follow`), or record one (`?write`, `?append`) |
 //! | `file://x.blf`, `x.asc`, `x.log?format=candump` | CAN logs with identifiers and times (`?realtime` replay, `?write`) |
 //! | `serial://PORT` | a serial port (`?baud=`, `data_bits`, `parity`, `stop_bits`, `flow`); packets are stream chunks |
+//! | `ecu://system.json` | virtual ECUs: the FMUs and state charts of a system file, on its buses (`?trace=false`; codec `json`, see [`crate::ecu`]) |
 //! | `v4l2:///dev/video10` | video frames into a V4L2 device such as v4l2loopback (Linux; `?width=`, `height`, `format`, `fps`, `output`) |
 //!
 //! Other schemes are added with [`register`].
@@ -32,6 +33,7 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
+use crate::clock::Clock;
 use crate::error::{Error, Result};
 use crate::message::Packet;
 use crate::url::Endpoint;
@@ -47,6 +49,12 @@ pub(crate) fn resolve(addr: &str) -> Result<SocketAddr> {
 /// A packet transport. Methods take `&self`: one transport serves a
 /// receiving thread and periodic senders at once.
 pub trait Transport: Send + Sync {
+    /// Called once by [`Channel::open_on`](crate::Channel::open_on) before
+    /// anything else, with the virtual clock the channel runs on: for a
+    /// transport that does something by itself as time passes.
+    fn start(&self, _clock: Option<&Clock>) -> Result<()> {
+        Ok(())
+    }
     fn send(&self, packet: &Packet) -> Result<()>;
     /// The next packet, or `None` once `timeout` passes (`None`: wait
     /// forever). After `close`, `Err(Error::Closed)`.
@@ -63,6 +71,10 @@ fn registry() -> &'static RwLock<HashMap<String, Factory>> {
     REGISTRY.get_or_init(|| {
         let mut m: HashMap<String, Factory> = HashMap::new();
         m.insert("file".into(), Arc::new(file::open));
+        m.insert(
+            "ecu".into(),
+            Arc::new(|e| Ok(Arc::new(crate::ecu::Ecus::open(e)?) as Arc<dyn Transport>)),
+        );
         m.insert(
             "mem".into(),
             Arc::new(|e| Ok(Arc::new(mem::Mem::open(e)?) as Arc<dyn Transport>)),

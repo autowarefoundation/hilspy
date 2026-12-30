@@ -14,6 +14,7 @@ pub mod channel;
 pub mod clock;
 pub mod codec;
 pub mod dbc;
+pub mod ecu;
 pub mod error;
 pub mod fibex;
 pub mod lidar;

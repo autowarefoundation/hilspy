@@ -6,6 +6,8 @@
 Python API     python/hilspy/                 open, Channel (sync + asyncio), merge, Message, Periodic, Error, register_*
 PyO3 layer     crates/hilspy-python           conversions, GIL release, Python plugins as Rust traits
 Rust core      crates/hilspy-core             Channel = Transport + Codec; registries; formats
+State charts   crates/hilspy-chart            the chart and system files, their checks, chart -> C (no I/O)
+Studio         python/hilspy/studio + studio/ python -m hilspy.studio: a local server + a WebAssembly page
 Crates         socketcan, can-dbc, afibex,    I/O and parsing
                libsbf, ...
 ```
@@ -160,6 +162,7 @@ deadlocking. A Python exception raised in a plugin travels through the core as
   devices' labels differ) and the `video` group.
 * `file://`: replay in 64 KiB chunks (ends at EOF, or `?follow`), or record
   packet bytes (`?write`, `?append`).
+* `ecu://`: virtual ECUs, see [below](#virtual-ecus).
 
 ## Codecs
 
@@ -300,6 +303,56 @@ deadlocking. A Python exception raised in a plugin travels through the core as
   channel send them spaced by their timestamps, as the sensor streams them. Angles are nominal:
   per-unit calibration (distance corrections, AT128 mirror tables) is not
   modelled.
+
+## Virtual ECUs
+
+`ecu://system.json` (`src/ecu/`) runs the ECUs of a system file; the `json`
+codec carries what they do and takes their inputs, so it needs no public API
+of its own.
+
+* **An ECU is an FMU** (co-simulation, FMI 2.0 or 3.0, through `fmi-rs`).
+  FMI is what automotive tools exchange, and it covers the variables, the
+  time and the log, but it does not describe state machines. So the logic is
+  drawn as a chart of our own (`hilspy-chart`) and *built into* an FMI 3.0
+  FMU: C source generated from the chart, compiled by the host's compiler
+  (`build.rs`), or by the `ziglang` package's (the extra `hilspy[ecu]`) on a
+  host without one: `hilspy-python` tells the core where it is. It is a
+  compiler in a wheel for Linux, macOS and Windows; an embedded one (TinyCC)
+  has no usable macOS output and is LGPL. Charts and FMUs of other tools then run the same way, and
+  the FMU of a chart runs in other tools. It carries its chart
+  (`extra/io.github.autowarefoundation.hilspy/chart.json`), which the studio
+  shows.
+* **Step** (`engine.rs`): the ECUs due at a time first take what their buses
+  delivered, then all compute, then send. What one sends is seen by the
+  others at their next step whatever their order, so a run on a virtual clock
+  is repeatable. On the wall clock one thread does the same; lag is reported
+  (`ecu.overrun`). An ECU whose FMU fails stops, the others go on.
+* **Clock**: `Transport::start(clock)` (a default no-op) gives a transport
+  the channel's clock before its first use.
+* **Charts** (`hilspy-chart`): expressions are parsed by `syn` as Rust
+  expressions of a small subset, typed, and translated to C.
+  `Chart::check()` lists every problem with the state, transition or variable
+  and the field it is in. Order in one step, from the outermost
+  active state inwards: the first transition of a state whose guard holds is
+  taken, and nothing inside runs; a state that stays runs its `during`, then
+  the states inside it.
+* **Log**: a transition calls FMI's `logMessage` in the category `logEvents`
+  with `t=1.230000 transition 3: Standby -> Active [guard]` (`parse_event`
+  reads it back); `3` is the place in the chart, so a viewer can point at it.
+  `log` of an ECU selects the categories; `fmi-rs` has no
+  `fmi2SetDebugLogging`, so those of an FMI 2.0 FMU are filtered here.
+* **Studio**: the page is Rust (Leptos) compiled to WebAssembly in `studio/`,
+  a workspace of its own so that its dependencies stay out of the library's.
+  It uses `hilspy-chart` itself: what it accepts is what builds. The server
+  is Python's `http.server` on the loopback interface. It compiles and runs
+  native code on request, so it refuses other `Host` and `Origin` values and
+  bodies that are not JSON. The run lives in the server on a `Clock` paced by
+  the wall clock (speed, pause, step); the page gets the trace as server-sent
+  events and keeps it, so a live run and a saved log are viewed by the same
+  code (`studio/src/trace.rs`).
+
+Not covered: FMI-LS-BUS (bus frames through FMI terminals), model exchange
+and scheduled execution.
 
 ## Toward the scenario library
 

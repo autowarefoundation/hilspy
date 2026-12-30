@@ -3,6 +3,7 @@
 import sys
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from os import PathLike
 from types import TracebackType
 from typing import Any, Literal, Protocol, TypeAlias
 
@@ -139,6 +140,13 @@ def _open(
     url: str, codec: str = "raw", *, clock: Clock | None = None, **options: Value
 ) -> _Channel: ...
 def _shutdown_telemetry() -> None: ...
+
+# For hilspy.studio; `chart`, `bus` and the result are JSON.
+_CHART_ENTRY: str
+_CHART_SUFFIX: str
+
+def _build_fmu(chart: str, path: str | PathLike[str]) -> None: ...
+def _describe_network(bus: str, directory: str | PathLike[str]) -> str: ...
 
 class Clock:
     """Simulated time; channels opened with ``clock=`` run on it."""

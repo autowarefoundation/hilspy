@@ -14,7 +14,29 @@ permissions:
   contents: read
 
 jobs:
+  studio:
+    # The page of hilspy.studio (WebAssembly), the same in every distribution.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: studio
+      - run: python3 tools/build_studio.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio
+          path: |
+            python/hilspy/studio/static/studio.js
+            python/hilspy/studio/static/studio_bg.wasm
+
   wheels:
+    needs: studio
     name: wheel (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -32,6 +54,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: studio
+          path: python/hilspy/studio/static
       - uses: PyO3/maturin-action@v1
         with:
           command: build
@@ -48,8 +74,11 @@ jobs:
         run: |
           # The wheel alone must import: test dependencies (cantools, ...)
           # pull in packages the package itself may not declare.
-          python -m pip install dist/*.whl
+          # With the C compiler for state charts (the extra `ecu`).
+          python -m pip install "$(ls dist/*.whl)[ecu]"
           python -c "import hilspy; print(hilspy.__version__)"
+          python -m hilspy.studio --help
+          python -c "from hilspy.studio._server import STATIC; assert (STATIC / 'studio_bg.wasm').exists()"
           python -m pip install pytest cantools numpy pynmeagps pyubx2 pyrtcm tomli
           cd tests && python -m pytest -q -p no:cacheprovider .
       - uses: actions/upload-artifact@v4
@@ -58,11 +87,16 @@ jobs:
           path: dist/*.whl
 
   sdist:
+    needs: studio
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: studio
+          path: python/hilspy/studio/static
       - uses: PyO3/maturin-action@v1
         with:
           command: sdist
@@ -74,6 +108,8 @@ jobs:
         run: |
           python -m pip install dist/*.tar.gz
           python -c "import hilspy; print(hilspy.__version__)"
+          python -m hilspy.studio --help
+          python -c "from hilspy.studio._server import STATIC; assert (STATIC / 'studio_bg.wasm').exists()"
           python -m pip install pytest cantools numpy pynmeagps pyubx2 pyrtcm
           cd tests && python -m pytest -q -p no:cacheprovider .
       - uses: actions/upload-artifact@v4
