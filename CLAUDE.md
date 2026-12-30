@@ -2,7 +2,8 @@
 
 HILS I/O library: a Rust core (`crates/hilspy-core`) with a thin PyO3 layer
 (`crates/hilspy-python`, module `hilspy._hilspy`) and a Python package
-(`python/hilspy`). Intended to be embedded in a scenario library
+(`python/hilspy`). State charts (virtual ECUs) are `crates/hilspy-chart`, their
+WebAssembly editor `studio/` (served by `python/hilspy/studio`). Intended to be embedded in a scenario library
 (`autoware_carla_scenario`). Design: `docs/design.md`.
 
 ## Commands
@@ -10,13 +11,16 @@ HILS I/O library: a Rust core (`crates/hilspy-core`) with a thin PyO3 layer
 ```sh
 uv sync                                   # build the extension (maturin) + dev deps
 uv run pytest                             # Python tests (cantools cross-checks DBC)
-cargo test -p hilspy-core                 # Rust tests
+cargo test -p hilspy-chart -p hilspy-core # Rust tests
 cargo fmt --all && cargo clippy --all-targets -- -D warnings
 uv run ruff check . && uv run ruff format . && uv run mypy
 HILSPY_TEST_VCAN=vcan0 uv run pytest tests/test_socketcan.py   # needs vcan0 (CI job `socketcan`)
 uv run --group setup tools/setup_host.py   # v4l2loopback /dev/video10
 uv run --group setup tools/setup_host.py --vcan vcan0:fd --no-v4l2   # vcan0 (CI job `socketcan`)
 HILSPY_TEST_V4L2=/dev/video10 uv run pytest tests/test_v4l2.py   # CI job `v4l2`
+uv run tools/build_studio.py               # studio/ -> python/hilspy/studio/static (wasm; not committed)
+(cd studio && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+HILSPY_TEST_BROWSER=chromium uv run --with playwright pytest tests/test_studio_page.py   # CI job `studio`
 docker build -t hilspy-dashboard dashboard   # Prometheus + Perses image (CI job `dashboard`)
 uv run tools/setup_host.py --dashboard --no-v4l2   # docker pull the image of this version
 ```
@@ -49,6 +53,15 @@ uv run tools/setup_host.py --dashboard --no-v4l2   # docker pull the image of th
   `vcan.yml`): they ship in the wheel, so `scenario-hils --setup`
   (autoware_carla_scenario) runs them with variables it derives from its
   configuration. Their variables are an interface: keep them compatible.
+- Virtual ECUs (`ecu://`) are FMUs. The chart model, its checks and the C it
+  becomes live in `hilspy-chart`, which does no I/O and must build for wasm32:
+  the studio's page uses the same code. Do not check charts anywhere else.
+  The files (`*.chart.json`, `system.json`), the `ecu.*` trace messages and the
+  text of a transition's log message are interfaces: keep them compatible.
+- `studio/` is a workspace of its own with its own `Cargo.lock`; its
+  `wasm-bindgen` is pinned to the CLI that `tools/build_studio.py` installs.
+  The studio's server stays on the loopback interface with its `Host` /
+  `Origin` checks: it runs native code on request.
 - LiDAR sensors are data, not code: a model is a profile in
   `crates/hilspy-core/lidar/profiles/*.txtpb` (schema `lidar_profile.proto`).
   After editing either, run `cargo run -p hilspy-core --example lidar_profiles`
@@ -65,7 +78,7 @@ uv run tools/setup_host.py --dashboard --no-v4l2   # docker pull the image of th
   bit-layout changes must keep `tests/test_dbc.py::test_matches_cantools` green.
 - The Python package supports 3.10+ (abi3 wheel); write 3.10-compatible code.
 - Versions: never edit them by hand. `tools/bump_version.py` keeps
-  `pyproject.toml`, `Cargo.toml`, `uv.lock` and `Cargo.lock` in step
+  `pyproject.toml`, `Cargo.toml`, `uv.lock` and the `Cargo.lock` files in step
   (`tests/test_version.py`); the release workflow runs it on merge.
 - Every PR gets exactly one label: `bump patch` / `bump minor` / `bump major`
   / `no release` (`docs/releasing.md`). Merging a bump label tags `vX`,

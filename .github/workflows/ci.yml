@@ -21,7 +21,41 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test -p hilspy-core
+      - run: cargo test -p hilspy-chart -p hilspy-core
+
+  studio:
+    # The page of hilspy.studio: its own checks, then the built page in a browser.
+    name: studio (wasm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            studio
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: cargo fmt --check
+        working-directory: studio
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: studio
+      - run: cargo test --locked
+        working-directory: studio
+      - run: python3 tools/build_studio.py
+      - run: uv sync
+      - run: uv run --with playwright playwright install --with-deps chromium
+      - name: Use the page in a browser (and fail if that was skipped)
+        env:
+          HILSPY_TEST_BROWSER: chromium
+        run: |
+          uv run --with playwright pytest -v -rs tests/test_studio_page.py | tee result.txt
+          ! grep -qi skipped result.txt
 
   msrv:
     # The rust-version of Cargo.toml builds what Cargo.lock holds, v4l2 included.

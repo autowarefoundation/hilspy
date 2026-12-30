@@ -1,0 +1,14 @@
+[package]
+name = "hilspy-chart"
+description = "State charts of hilspy's virtual ECUs: model, checks and translation to an FMI 3.0 FMU's sources; no I/O, so the web editor (WebAssembly) uses it too"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+syn.workspace = true
+crc.workspace = true

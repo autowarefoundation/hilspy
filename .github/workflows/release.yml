@@ -3,7 +3,7 @@ name: Release
 # Merging a PR labelled "bump patch" / "bump minor" / "bump major" into the
 # default branch bumps the version by the highest label among the PRs merged
 # since the last release tag (tools/bump_version.py: pyproject.toml,
-# Cargo.toml and both lockfiles), commits "chore: bump version to X", tags
+# Cargo.toml and the lockfiles), commits "chore: bump version to X", tags
 # vX, builds the wheels and the sdist, creates the GitHub Release,
 # publishes to PyPI (Trusted Publishing, environment "pypi") and pushes the
 # dashboard image to ghcr.io (dashboard.yml).
@@ -112,7 +112,7 @@ jobs:
           version=$(uv run --no-project python tools/bump_version.py "$BUMP")
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add pyproject.toml Cargo.toml uv.lock Cargo.lock
+          git add pyproject.toml Cargo.toml uv.lock Cargo.lock studio/Cargo.lock
           git commit -m "chore: bump version to ${version}"
           if ! git push origin "HEAD:${BRANCH}"; then
             # A merge landed after the checkout; it queued a newer run, which

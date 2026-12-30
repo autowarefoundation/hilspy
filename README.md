@@ -26,6 +26,7 @@ with hilspy.open("can://vcan0", "dbc:vehicle.dbc") as ecu:
 | `file://drive.blf`, `drive.asc`, `drive.log?format=candump` | CAN logs (Vector BLF/ASC, candump) with identifiers and times; `?realtime` replays them as recorded, `?write` records |
 | `serial:///dev/ttyUSB0` | serial port (`?baud=115200`, `data_bits`, `parity`, `stop_bits`, `flow`); `serial://COM3` on Windows |
 | `v4l2:///dev/video10` | camera frames into a V4L2 device (v4l2loopback) (`?width=`, `height`, `format`, `fps`, `output`); Linux, see [Cameras](#cameras-v4l2loopback) |
+| `ecu://system.json` | [virtual ECUs](#virtual-ecus): FMUs (FMI 2.0 / 3.0), or state charts built into FMUs, running on simulated or real buses (codec `json`; `?trace=false`) |
 
 | Codec | |
 | --- | --- |
@@ -38,6 +39,7 @@ with hilspy.open("can://vcan0", "dbc:vehicle.dbc") as ecu:
 | `ubx` | u-blox UBX frames <-> messages via [`ublox`](https://crates.io/crates/ublox) (`NAV-PVT`, `NAV-ATT`, `MON-VER`, ...); encodes `NAV-PVT` |
 | `rtcm` | RTCM 3 corrections <-> messages via [`rtcm-rs`](https://crates.io/crates/rtcm-rs) (`1005`, `1077`, ...), both ways for every message it knows |
 | `lidar:MODEL` | LiDAR UDP data packets <-> point clouds: Hesai, Velodyne, Seyond and Cepton line-ups, described by [profiles](#lidar-hesai-velodyne-seyond-cepton) |
+| `json` | any message <-> one JSON line (`{"name": ..., "fields": {...}}`): logs, and `ecu://` |
 
 ## Install
 
@@ -57,6 +59,7 @@ From a checkout:
 ```sh
 uv sync                             # builds the extension with maturin
 uv run pytest
+uv run tools/build_studio.py        # the page of hilspy.studio (needs rustup; the wheels hold it)
 ```
 
 Versions follow semver and are released by labelling the PR (`bump patch` /
@@ -375,6 +378,68 @@ On a clock:
 - Messages are stamped with the clock's time. Codecs write that time (the
   SBF TOW, a LiDAR scan's timestamps), and received messages carry the time
   they arrived at.
+
+### Virtual ECUs
+
+`ecu://` runs the logic of several ECUs, on the buses of a **system file**.
+Each ECU is an FMU, the [FMI](https://fmi-standard.org) standard's exchange
+format that automotive tools (Simulink, dSPACE, Synopsys, ETAS, ...) export:
+one of another tool (FMI 2.0 or 3.0 co-simulation), or one built from a
+**state chart** (`*.chart.json`) drawn in the bundled editor.
+
+```sh
+python -m hilspy.studio examples/ecus/system.json   # edit, run and watch, in the browser
+uv run python examples/virtual_ecus.py              # the same three ECUs from a script
+```
+
+```json
+{
+  "buses": {"can0": {"url": "mem://ecus", "codec": "dbc:network.dbc"}},
+  "ecus": {
+    "VCU": {"model": "vcu.chart.json", "node": "VCU"},
+    "ADAS": {"model": "adas.fmu", "node": "ADAS"}
+  }
+}
+```
+
+```python
+clock = hilspy.Clock()
+with hilspy.open("ecu://system.json", "json", clock=clock) as ecus:
+    ecus.send("VCU", {"ignition": True})  # inputs and parameters of an ECU
+    clock.advance(1.0)
+    while (m := ecus.recv(timeout=0)) is not None:
+        if m.name == "ecu.log":
+            print(m["ecu"], m["message"])  # t=0.010000 transition 0: Off -> On [ignition]
+```
+
+* **Buses** are any URL and codec of this library: `mem://` between virtual
+  ECUs only, `can://can0` to mix them with real ones. A `dbc:` or `fibex:`
+  codec says what the ECU's `node` sends and receives, and how often.
+* **Signals**: a variable `Message.Signal` of an FMU is that signal of its
+  buses (`"signals": {"variable": "Message.Signal"}` maps other names). The
+  input `Message.rx_age` is the time since the message came (for timeouts),
+  the boolean output `Message.tx_enable` says whether it is sent.
+* **Time**: without a `clock` the ECUs run in real time; on one, a run is
+  repeatable and as fast as the computer allows.
+* **Logs**: a chart's FMU reports each state transition with FMI's own
+  `logMessage`, in the standard category `logEvents`, so any FMI tool shows
+  them. `ecu.log` carries them and what other FMUs log. Record a run with
+  `file://run.jsonl?write` + `json` (or *Save log* in the studio) and look at
+  it again with *Open log…*. FMI standardizes the way of a log message, not
+  its text: the text above is hilspy's.
+
+A chart has nested and parallel states, entry / during / exit actions, and
+transitions with a guard and an action, in a small expression language
+(`Message.Signal`, `after(0.5)`, `active(State)`, `if a { x } else { y }`,
+...). The active state is an output of the FMU (`state`, and `state.Name` for
+a state with states inside). The studio, a WebAssembly page, checks all of
+it as you type; *Export FMU* saves an FMU with its C source and the chart,
+for this computer's platform.
+
+Building a chart needs a C compiler (`cc`, `gcc`, `clang`, or `$CC`); running
+an FMU of another tool does not. An FMU is native code that runs with your
+rights: open only system files and FMUs you trust. The studio serves this
+computer only. Bus simulation inside FMUs (FMI-LS-BUS) is not supported.
 
 ### Link outages
 

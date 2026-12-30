@@ -3,6 +3,7 @@
 
 mod api;
 mod convert;
+mod ecu;
 mod errors;
 mod plugins;
 
@@ -21,5 +22,7 @@ fn _hilspy(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(api::shutdown_telemetry, m)?)?;
     m.add_function(wrap_pyfunction!(plugins::register_transport, m)?)?;
     m.add_function(wrap_pyfunction!(plugins::register_codec, m)?)?;
+    m.add_function(wrap_pyfunction!(ecu::build_fmu, m)?)?;
+    m.add_function(wrap_pyfunction!(ecu::describe_network, m)?)?;
     Ok(())
 }

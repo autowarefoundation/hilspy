@@ -1,0 +1,204 @@
+{
+  "name": "Adas",
+  "description": "Driver assistance: cruises, and brakes for an obstacle.",
+  "step": 0.02,
+  "parallel": true,
+  "variables": [
+    {
+      "name": "cruise",
+      "causality": "input",
+      "type": "Boolean",
+      "description": "The cruise switch"
+    },
+    {
+      "name": "set_speed",
+      "causality": "input",
+      "type": "Float64",
+      "start": 60.0,
+      "unit": "km/h"
+    },
+    {
+      "name": "obstacle",
+      "causality": "input",
+      "type": "Float64",
+      "start": 200.0,
+      "unit": "m",
+      "description": "Distance to the obstacle ahead"
+    },
+    {
+      "name": "silent",
+      "causality": "input",
+      "type": "Boolean",
+      "description": "Stop sending, as if the ECU had died"
+    },
+    {
+      "name": "VehicleState.Speed",
+      "causality": "input",
+      "type": "Float64",
+      "unit": "km/h"
+    },
+    {
+      "name": "VehicleState.Mode",
+      "causality": "input",
+      "type": "Enumeration",
+      "items": [
+        {
+          "name": "Off",
+          "value": 0
+        },
+        {
+          "name": "Standby",
+          "value": 1
+        },
+        {
+          "name": "Drive",
+          "value": 2
+        },
+        {
+          "name": "SafeStop",
+          "value": 3
+        }
+      ]
+    },
+    {
+      "name": "VehicleState.rx_age",
+      "causality": "input",
+      "type": "Float64",
+      "unit": "s"
+    },
+    {
+      "name": "DriveRequest.Enable",
+      "causality": "output",
+      "type": "Boolean"
+    },
+    {
+      "name": "DriveRequest.TargetSpeed",
+      "causality": "output",
+      "type": "Float64",
+      "unit": "km/h"
+    },
+    {
+      "name": "DriveRequest.Brake",
+      "causality": "output",
+      "type": "Float64",
+      "unit": "%"
+    },
+    {
+      "name": "DriveRequest.tx_enable",
+      "causality": "output",
+      "type": "Boolean",
+      "start": true
+    },
+    {
+      "name": "time_to_collision",
+      "causality": "local",
+      "type": "Float64",
+      "unit": "s"
+    }
+  ],
+  "states": [
+    {
+      "id": "Control",
+      "x": 30,
+      "y": 40,
+      "w": 700,
+      "h": 370,
+      "initial": "Idle"
+    },
+    {
+      "id": "Idle",
+      "x": 60,
+      "y": 110,
+      "w": 170,
+      "h": 80,
+      "parent": "Control",
+      "entry": "DriveRequest.Enable = false;\nDriveRequest.TargetSpeed = 0.0;\nDriveRequest.Brake = 0.0"
+    },
+    {
+      "id": "Active",
+      "x": 420,
+      "y": 90,
+      "w": 280,
+      "h": 290,
+      "parent": "Control",
+      "initial": "Cruise",
+      "entry": "DriveRequest.Enable = true"
+    },
+    {
+      "id": "Cruise",
+      "x": 455,
+      "y": 140,
+      "w": 210,
+      "h": 70,
+      "parent": "Active",
+      "entry": "DriveRequest.Brake = 0.0",
+      "during": "DriveRequest.TargetSpeed = clamp(set_speed, 0.0, 130.0)"
+    },
+    {
+      "id": "Emergency",
+      "x": 455,
+      "y": 290,
+      "w": 210,
+      "h": 70,
+      "parent": "Active",
+      "entry": "DriveRequest.TargetSpeed = 0.0;\nDriveRequest.Brake = 100.0"
+    },
+    {
+      "id": "Monitor",
+      "x": 760,
+      "y": 40,
+      "w": 270,
+      "h": 370,
+      "initial": "Watching",
+      "during": "time_to_collision = obstacle / max(VehicleState.Speed / 3.6, 0.1);\nDriveRequest.tx_enable = !silent"
+    },
+    {
+      "id": "Watching",
+      "x": 800,
+      "y": 110,
+      "w": 190,
+      "h": 70,
+      "parent": "Monitor"
+    },
+    {
+      "id": "NoVehicle",
+      "x": 800,
+      "y": 290,
+      "w": 190,
+      "h": 70,
+      "parent": "Monitor"
+    }
+  ],
+  "transitions": [
+    {
+      "from": "Idle",
+      "to": "Active",
+      "guard": "cruise && VehicleState.Mode != \"Off\" && active(Watching)"
+    },
+    {
+      "from": "Active",
+      "to": "Idle",
+      "guard": "!cruise || active(NoVehicle)"
+    },
+    {
+      "from": "Cruise",
+      "to": "Emergency",
+      "guard": "time_to_collision < 2.5"
+    },
+    {
+      "from": "Emergency",
+      "to": "Cruise",
+      "guard": "after(1.0) && time_to_collision > 6.0"
+    },
+    {
+      "from": "Watching",
+      "to": "NoVehicle",
+      "guard": "VehicleState.rx_age > 0.1"
+    },
+    {
+      "from": "NoVehicle",
+      "to": "Watching",
+      "guard": "VehicleState.rx_age < 0.05"
+    }
+  ]
+}

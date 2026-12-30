@@ -1,0 +1,23 @@
+{
+  "description": "Three virtual ECUs on one CAN bus: ADAS asks, VCU drives, the brake stops.",
+  "buses": {
+    "can0": {
+      "url": "mem://ecus",
+      "codec": "dbc:network.dbc"
+    }
+  },
+  "ecus": {
+    "VCU": {
+      "model": "vcu.chart.json",
+      "node": "VCU"
+    },
+    "ADAS": {
+      "model": "adas.chart.json",
+      "node": "ADAS"
+    },
+    "BRAKE": {
+      "model": "brake.chart.json",
+      "node": "BRAKE"
+    }
+  }
+}

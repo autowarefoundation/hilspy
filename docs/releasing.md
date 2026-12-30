@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `pyproject.toml` | `[project] version` | pip, uv, maturin (wheel/sdist metadata) |
 | `Cargo.toml` | `[workspace.package] version` | both crates; `hilspy.__version__` (`CARGO_PKG_VERSION`) |
-| `uv.lock`, `Cargo.lock` | the `hilspy*` entries | uv, cargo |
+| `uv.lock`, `Cargo.lock`, `studio/Cargo.lock` | the `hilspy*` entries | uv, cargo |
 
 `tools/bump_version.py` changes all four together and
 `tests/test_version.py` fails when they disagree:

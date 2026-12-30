@@ -1,0 +1,18 @@
+//! State charts, the logic of hilspy's virtual ECUs.
+//!
+//! [`Chart`] is what the editor saves (`*.chart.json`): [`Chart::check`]
+//! finds what is wrong with it and [`Chart::sources`] translates it to the
+//! files of an FMI 3.0 co-simulation FMU, in portable C. [`System`] says
+//! which ECUs share which buses (`system.json`).
+//!
+//! Nothing here does I/O: the web editor runs the same code in the browser
+//! (WebAssembly) as `hilspy-core` runs when it builds an FMU.
+
+pub mod chart;
+mod expr;
+mod source;
+pub mod system;
+
+pub use chart::{Causality, Chart, Item, Problem, State, Transition, Type, Variable};
+pub use source::{parse_event, Event, SourceFile, CHART_ENTRY};
+pub use system::{Bus, Ecu, Logging, System};
