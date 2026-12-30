@@ -15,7 +15,7 @@ import pytest
 from test_ecu import ECUS, needs_compiler
 
 from hilspy.studio._project import Project
-from hilspy.studio._server import make_server
+from hilspy.studio._server import Server
 
 
 class Client:
@@ -53,7 +53,7 @@ def directory(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def client(directory: Path) -> Iterator[Client]:
-    server = make_server(Project(directory / "system.json"))
+    server = Server(Project(directory / "system.json"))
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
     thread.start()
     yield Client(server.server_port)

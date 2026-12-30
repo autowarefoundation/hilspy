@@ -166,21 +166,33 @@ fn draw_transition(
     })
 }
 
+/// The active states of an ECU, and the transitions it just took.
+type Live = (HashSet<String>, Vec<usize>);
+
+/// Changes only when they do, not with every value of the trace.
+fn live(store: Store, ecu: String) -> Memo<Live> {
+    Memo::new(move |_| {
+        let now = store.now();
+        // Long enough to notice, whatever the speed.
+        let within = 0.4 * store.status.with(|s| s.speed.max(0.25));
+        store
+            .with_chart_of(&ecu, |c| {
+                store.with_trace(|t| (t.active(&ecu, c, now), t.recent(&ecu, now, within)))
+            })
+            .unwrap_or_default()
+    })
+}
+
 /// The states and transitions, for any drawing of a chart.
 fn draw(
     store: Store,
     chart: &Chart,
     model: &str,
-    ecu: &str,
+    live: &Live,
     selection: Selection,
     editable: bool,
 ) -> impl IntoView {
-    let now = store.now();
-    let (active, recent) = store.with_trace(|t| {
-        // Long enough to notice, whatever the speed.
-        let within = 0.4 * store.status.with(|s| s.speed.max(0.25));
-        (t.active(ecu, chart, now), t.recent(ecu, now, within))
-    });
+    let (active, recent) = live;
     let wrong: HashSet<(&'static str, usize)> = store.problems.with(|p| {
         p.get(model)
             .map(|p| p.iter().map(|p| (p.kind, p.index)).collect())
@@ -192,7 +204,7 @@ fn draw(
             draw_state(
                 chart,
                 i,
-                &active,
+                active,
                 selection == Selection::State(i),
                 wrong.contains(&("state", i)),
                 editable,
@@ -234,20 +246,18 @@ fn arrows() -> impl IntoView {
 #[component]
 pub fn MiniChart(ecu: String) -> impl IntoView {
     let store = store();
-    let chart = {
-        let ecu = ecu.clone();
-        Memo::new(move |_| {
-            let model = store.model_of(&ecu)?;
-            Some((store.charts.with(|c| c.get(&model).cloned())?, model))
-        })
-    };
+    let live = live(store, ecu.clone());
+    let chart = Memo::new(move |_| {
+        let chart = store.with_chart_of(&ecu, Clone::clone)?;
+        Some((chart, store.model_of(&ecu)?))
+    });
     move || {
         chart.get().map(|(c, model)| {
             let b = bounds(&c);
             view! {
                 <svg class="chart mini" viewBox=format!("{} {} {} {}", b.x, b.y, b.w, b.h)>
                     <defs>{arrows()}</defs>
-                    {draw(store, &c, &model, &ecu, Selection::Nothing, false)}
+                    {live.with(|l| draw(store, &c, &model, l, Selection::Nothing, false))}
                 </svg>
             }
         })
@@ -307,7 +317,7 @@ fn has_class(e: &web_sys::PointerEvent, class: &str) -> bool {
         })
 }
 
-pub fn add_state(store: Store, x: f64, y: f64) {
+fn add_state(store: Store, x: f64, y: f64) {
     let mut added = 0;
     store.edit("", |c| {
         let parent = hit(c, x, y, None);
@@ -348,6 +358,7 @@ pub fn remove_selected(store: Store) {
 #[component]
 pub fn Editor(ecu: String) -> impl IntoView {
     let store = store();
+    let live = live(store, ecu);
     let svg: NodeRef<svg::Svg> = NodeRef::new();
     let camera = RwSignal::new(Camera {
         x: 0.0,
@@ -474,7 +485,7 @@ pub fn Editor(ecu: String) -> impl IntoView {
                 if !moved {
                     store.remember("");
                 }
-                quietly(store, |c| {
+                store.change(|c| {
                     for i in 0..c.states.len() {
                         if within(c, i, state) {
                             c.states[i].x += dx;
@@ -489,7 +500,7 @@ pub fn Editor(ecu: String) -> impl IntoView {
                     moved: true,
                 }));
             }
-            Drag::Resize { state } => quietly(store, |c| {
+            Drag::Resize { state } => store.change(|c| {
                 let s = &mut c.states[state];
                 s.w = grid(px - s.x).max(MIN_W);
                 s.h = grid(py - s.y).max(MIN_H);
@@ -521,13 +532,13 @@ pub fn Editor(ecu: String) -> impl IntoView {
             // Dropped into another state: it goes inside.
             Drag::Move {
                 state, moved: true, ..
-            } => quietly(store, |c| {
+            } => store.change(|c| {
                 let (cx, cy) = Rect::of(&c.states[state]).center();
                 let parent = hit(c, cx, cy, Some(state)).map(|p| c.states[p].id.clone());
                 reparent(c, state, parent);
                 geometry::grow_parents(c, state);
             }),
-            Drag::Resize { state } => quietly(store, |c| {
+            Drag::Resize { state } => store.change(|c| {
                 // Not smaller than what is inside.
                 let children: Vec<usize> = (0..c.states.len())
                     .filter(|&i| i != state && within(c, i, state))
@@ -613,7 +624,9 @@ pub fn Editor(ecu: String) -> impl IntoView {
                     {move || {
                         let model = store.model().unwrap_or_default();
                         store.chart().map(|c| {
-                            draw(store, &c, &model, &ecu, store.selection.get(), store.editable())
+                            live.with(|l| {
+                                draw(store, &c, &model, l, store.selection.get(), store.editable())
+                            })
                         })
                     }}
                     {move || match drag.get() {
@@ -635,16 +648,5 @@ pub fn Editor(ecu: String) -> impl IntoView {
                 </p>
             </Show>
         </div>
-    }
-}
-
-/// Change the chart shown without a new undo step (one is there already).
-fn quietly(store: Store, change: impl FnOnce(&mut Chart)) {
-    if let Some(model) = untrack(|| store.model()) {
-        store.charts.update(|c| {
-            if let Some(c) = c.get_mut(&model) {
-                change(c);
-            }
-        });
     }
 }

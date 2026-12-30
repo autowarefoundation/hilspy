@@ -13,6 +13,12 @@ mod expr;
 mod source;
 pub mod system;
 
-pub use chart::{Causality, Chart, Item, Problem, State, Transition, Type, Variable};
+pub use chart::{
+    is_region, region_name, Causality, Chart, Item, Problem, State, Transition, Type, Variable,
+    NO_STATE,
+};
 pub use source::{parse_event, Event, SourceFile, CHART_ENTRY};
-pub use system::{Bus, Ecu, Logging, System};
+pub use system::{
+    is_chart, Bus, Ecu, Logging, Message, Network, Signal, System, CHART_SUFFIX, NEVER, RX_AGE,
+    TX_ENABLE,
+};

@@ -52,7 +52,7 @@ pub(crate) trait Scope {
     /// The C condition that the state is active.
     fn active(&self, state: &str) -> Option<String>;
     /// The C expression of the seconds since the state was entered.
-    fn elapsed(&self) -> Option<String>;
+    fn elapsed(&self) -> String;
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -371,14 +371,9 @@ fn call(name: &str, args: &[&Expr], scope: &dyn Scope) -> Result<Typed> {
             .ok_or_else(|| format!("unknown state {state}"))?;
         return Ok((c, Ty::Bool));
     }
-    if name == "elapsed" || name == "after" {
-        let t = scope
-            .elapsed()
-            .ok_or_else(|| format!("{name}() needs a state"))?;
-        if name == "elapsed" {
-            count(0)?;
-            return Ok((t, Ty::Float));
-        }
+    if name == "elapsed" {
+        count(0)?;
+        return Ok((scope.elapsed(), Ty::Float));
     }
     if name == "time" {
         count(0)?;
@@ -396,11 +391,7 @@ fn call(name: &str, args: &[&Expr], scope: &dyn Scope) -> Result<Typed> {
             // A tolerance far below a step: ticks are multiples of a step
             // that need not be exact in binary.
             Ok((
-                format!(
-                    "({} >= ({}) - 1e-9)",
-                    scope.elapsed().unwrap_or_default(),
-                    number(0)?
-                ),
+                format!("({} >= ({}) - 1e-9)", scope.elapsed(), number(0)?),
                 Ty::Bool,
             ))
         }

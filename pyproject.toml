@@ -23,6 +23,10 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.optional-dependencies]
+# A C compiler for the state charts of ecu://, for machines without one.
+ecu = ["ziglang>=0.13"]
+
 [project.urls]
 Repository = "https://github.com/autowarefoundation/hilspy"
 

@@ -1,6 +1,6 @@
 //! The right pane: the properties of what is selected, and the signals.
 
-use hilspy_chart::{Bus, Causality, Chart, Ecu, Type, Variable};
+use hilspy_chart::{Bus, Causality, Chart, Ecu, Type, Variable, RX_AGE, TX_ENABLE};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 use wasm_bindgen_futures::spawn_local;
@@ -285,15 +285,6 @@ fn CodeHelp() -> impl IntoView {
     }
 }
 
-fn cause(c: Causality) -> &'static str {
-    match c {
-        Causality::Input => "input",
-        Causality::Output => "output",
-        Causality::Local => "local",
-        Causality::Parameter => "parameter",
-    }
-}
-
 fn number_or_text(ty: Type, text: &str) -> Value {
     match ty {
         _ if text.trim().is_empty() => Value::Null,
@@ -313,12 +304,13 @@ fn number_or_text(ty: Type, text: &str) -> Value {
 #[component]
 fn VariableRow(i: usize) -> impl IntoView {
     let store = store();
-    let get = move || {
+    let variable = Memo::new(move |_| {
         store
-            .chart()
-            .and_then(|c| c.variables.get(i).cloned())
+            .with_chart(|c| c.variables.get(i).cloned())
+            .flatten()
             .unwrap_or_default()
-    };
+    });
+    let get = move || variable.get();
     let edit = move |key: &str, change: Box<dyn FnOnce(&mut Variable)>| {
         store.edit(&format!("variable {i} {key}"), |c| {
             change(&mut c.variables[i]);
@@ -363,36 +355,29 @@ fn VariableRow(i: usize) -> impl IntoView {
             <select
                 disabled=disabled
                 aria-label="Kind"
-                prop:value=move || cause(get().causality)
+                prop:value=move || get().causality.name()
                 on:change:target=move |e| {
-                    let v = match e.target().value().as_str() {
-                        "input" => Causality::Input,
-                        "output" => Causality::Output,
-                        "parameter" => Causality::Parameter,
-                        _ => Causality::Local,
-                    };
+                    let chosen = e.target().value();
+                    let v = Causality::ALL.into_iter().find(|c| c.name() == chosen)
+                        .unwrap_or_default();
                     edit("", Box::new(move |x| x.causality = v));
                 }
             >
-                {["input", "output", "local", "parameter"].map(|c| view! {
-                    <option value=c selected=move || cause(get().causality) == c>{c}</option>
+                {Causality::ALL.map(|c| view! {
+                    <option value=c.name() selected=move || get().causality == c>{c.name()}</option>
                 }).collect_view()}
             </select>
             <select
                 disabled=disabled
                 aria-label="Type"
                 on:change:target=move |e| {
-                    let v = match e.target().value().as_str() {
-                        "Int32" => Type::Int32,
-                        "Boolean" => Type::Boolean,
-                        "Enumeration" => Type::Enumeration,
-                        _ => Type::Float64,
-                    };
+                    let chosen = e.target().value();
+                    let v = Type::ALL.into_iter().find(|t| t.name() == chosen).unwrap_or_default();
                     edit("", Box::new(move |x| { x.ty = v; x.start = Value::Null; }));
                 }
             >
-                {["Float64", "Int32", "Boolean", "Enumeration"].map(|t| view! {
-                    <option value=t selected=move || format!("{:?}", get().ty) == t>{t}</option>
+                {Type::ALL.map(|t| view! {
+                    <option value=t.name() selected=move || get().ty == t>{t.name()}</option>
                 }).collect_view()}
             </select>
             <input
@@ -464,18 +449,23 @@ fn FromNetwork() -> impl IntoView {
                     .iter()
                     .map(|s| variable_of(&m.name, s, causality))
                     .collect();
-                new.push(Variable {
-                    name: format!("{}.{}", m.name, if sends { "tx_enable" } else { "rx_age" }),
-                    causality,
-                    ty: if sends { Type::Boolean } else { Type::Float64 },
-                    start: if sends { json!(true) } else { Value::Null },
-                    unit: if sends { String::new() } else { "s".into() },
-                    description: if sends {
-                        "Whether the message is sent".into()
-                    } else {
-                        "Time since the message was last received".into()
-                    },
-                    ..Variable::default()
+                new.push(if sends {
+                    Variable {
+                        name: format!("{}.{TX_ENABLE}", m.name),
+                        causality,
+                        ty: Type::Boolean,
+                        start: json!(true),
+                        description: "Whether the message is sent".into(),
+                        ..Variable::default()
+                    }
+                } else {
+                    Variable {
+                        name: format!("{}.{RX_AGE}", m.name),
+                        causality,
+                        unit: "s".into(),
+                        description: "Time since the message was last received".into(),
+                        ..Variable::default()
+                    }
                 });
                 new.retain(|v| !has.variables.iter().any(|x| x.name == v.name));
                 if !new.is_empty() {
@@ -499,7 +489,10 @@ fn FromNetwork() -> impl IntoView {
                 }
                 all.into_iter().map(|(name, sends, cycle, new)| {
                     let whole = new.iter()
-                        .filter(|v| !v.name.ends_with(".rx_age") && !v.name.ends_with(".tx_enable"))
+                        .filter(|v| {
+                            let signal = v.name.rsplit('.').next();
+                            signal != Some(RX_AGE) && signal != Some(TX_ENABLE)
+                        })
                         .cloned().collect::<Vec<_>>();
                     view! {
                         <div class="message">
@@ -610,7 +603,7 @@ fn EcuFields(name: String) -> impl IntoView {
             </div>
         </Show>
         <div class="row">
-            <button on:click=build disabled=move || store.chart().is_none()>"Export FMU"</button>
+            <button on:click=build disabled=move || store.with_chart(|_| ()).is_none()>"Export FMU"</button>
             <button on:click=remove>"Remove ECU"</button>
         </div>
     }
@@ -619,19 +612,18 @@ fn EcuFields(name: String) -> impl IntoView {
 #[component]
 fn ChartFields() -> impl IntoView {
     let store = store();
-    let count = Memo::new(move |_| store.chart().map_or(0, |c| c.variables.len()));
+    let count = Memo::new(move |_| store.with_chart(|c| c.variables.len()).unwrap_or(0));
     let text = move |f: fn(&Chart) -> String| {
-        Signal::derive(move || store.chart().map(|c| f(&c)).unwrap_or_default())
+        Signal::derive(move || store.with_chart(f).unwrap_or_default())
     };
     let disabled = !untrack(|| store.editable());
     let top = Signal::derive(move || {
         store
-            .chart()
-            .map(|c| {
+            .with_chart(|c| {
                 c.states
-                    .into_iter()
+                    .iter()
                     .filter(|s| s.parent.is_none())
-                    .map(|s| s.id)
+                    .map(|s| s.id.clone())
                     .collect()
             })
             .unwrap_or_default()
@@ -646,7 +638,7 @@ fn ChartFields() -> impl IntoView {
             // A number being typed ("0.") is not lost: the field keeps its text.
             set=Callback::new(move |v: String| {
                 if let Ok(x) = v.trim().parse::<f64>() {
-                    if untrack(|| store.chart()).is_none_or(|c| c.step != x) {
+                    if untrack(|| store.with_chart(|c| c.step)) != Some(x) {
                         store.edit("step", |c| c.step = x);
                     }
                 }
@@ -654,14 +646,14 @@ fn ChartFields() -> impl IntoView {
             error=Signal::derive(move || problem(store, "chart", 0, "step"))/>
         <label class="check">
             <input type="checkbox" disabled=disabled
-                prop:checked=move || store.chart().is_some_and(|c| c.parallel)
+                prop:checked=move || store.with_chart(|c| c.parallel).unwrap_or(false)
                 on:change:target=move |e| {
                     let on = e.target().checked();
                     store.edit("", |c| { c.parallel = on; fix_initials(c); });
                 }/>
             "the outermost states are all active at once (parallel)"
         </label>
-        <Show when=move || !store.chart().is_some_and(|c| c.parallel || c.states.is_empty())>
+        <Show when=move || store.with_chart(|c| !c.parallel && !c.states.is_empty()).unwrap_or(true)>
             <Choice label="entered first" get=text(|c| c.initial.clone().unwrap_or_default())
                 options=top
                 set=Callback::new(move |v| store.edit("", |c| c.initial = Some(v)))
@@ -681,7 +673,7 @@ fn ChartFields() -> impl IntoView {
     }
 }
 
-/// The buses, and adding ECUs, when no ECU is chosen.
+/// The buses, when no ECU is chosen.
 #[component]
 fn SystemFields() -> impl IntoView {
     let store = store();
@@ -706,7 +698,9 @@ fn SystemFields() -> impl IntoView {
                             *set(b) = v.trim().to_owned();
                         }
                     });
-                    look_up(store, write.clone());
+                    if label.starts_with("codec") {
+                        look_up(store, write.clone());
+                    }
                 })
             />
         }
@@ -777,7 +771,7 @@ fn look_up(store: Store, name: String) {
 pub fn Properties() -> impl IntoView {
     let store = store();
     let what = Memo::new(move |_| (store.ecu.get(), store.selection.get()));
-    let has_chart = Memo::new(move |_| store.chart().is_some());
+    let has_chart = Memo::new(move |_| store.with_chart(|_| ()).is_some());
     move || {
         let (Some(ecu), selection) = what.get() else {
             return view! { <SystemFields/> }.into_any();
@@ -811,10 +805,12 @@ fn SignalRow(ecu: String, variable: crate::trace::Variable, from_bus: bool) -> i
             .with_trace(|t| t.value(&e, &n, now).cloned())
             .unwrap_or_default()
     });
-    let settable = matches!(variable.causality.as_str(), "input" | "parameter")
-        && !variable.fixed
-        && !from_bus;
+    let settable = variable.causality.is_settable() && !variable.fixed && !from_bus;
     let name = variable.name.clone();
+    let shown = {
+        let name = name.clone();
+        move || value.with(|v| show(&name, v))
+    };
     let send = Callback::new(move |v: Value| {
         let body = json!({"ecu": ecu, "values": {name.clone(): v}});
         spawn_local(store.command("/api/set", body));
@@ -822,7 +818,7 @@ fn SignalRow(ecu: String, variable: crate::trace::Variable, from_bus: bool) -> i
     let live = move || store.status.with(|s| s.running) && store.log_file.with(Option::is_none);
     let label = variable.name.clone();
     let control = if !settable {
-        view! { <output>{move || value.with(show)}</output> }.into_any()
+        view! { <output>{shown}</output> }.into_any()
     } else if variable.kind == "Boolean" {
         view! {
             <input type="checkbox" aria-label=label
@@ -850,7 +846,7 @@ fn SignalRow(ecu: String, variable: crate::trace::Variable, from_bus: bool) -> i
         view! {
             <input type="number" step="any" aria-label=label
                 disabled=move || !live()
-                prop:value=move || value.with(show)
+                prop:value=shown
                 on:change:target=move |e| {
                     if let Ok(x) = e.target().value().parse::<f64>() {
                         send.run(json!(x));
@@ -861,7 +857,7 @@ fn SignalRow(ecu: String, variable: crate::trace::Variable, from_bus: bool) -> i
     };
     view! {
         <div class="signal">
-            <span title=variable.causality.clone()>{variable.name.clone()}</span>
+            <span title=variable.causality.name()>{variable.name.clone()}</span>
             {control}
             <small>{variable.unit.clone()}</small>
         </div>
@@ -899,11 +895,11 @@ pub fn Signals() -> impl IntoView {
                         .unwrap_or_default()
                 });
                 let kinds = [
-                    ("input", "Set by hand", false),
-                    ("parameter", "Parameters", false),
-                    ("input", "From the bus", true),
-                    ("output", "Outputs", false),
-                    ("local", "Locals", false),
+                    (Causality::Input, "Set by hand", false),
+                    (Causality::Parameter, "Parameters", false),
+                    (Causality::Input, "From the bus", true),
+                    (Causality::Output, "Outputs", false),
+                    (Causality::Local, "Locals", false),
                 ];
                 let sections = kinds
                     .into_iter()
@@ -913,7 +909,7 @@ pub fn Signals() -> impl IntoView {
                             .iter()
                             .filter(|v| v.causality == causality)
                             .filter(|v| {
-                                causality != "input"
+                                causality != Causality::Input
                                     || (v.name.contains('.') || mapped.contains_key(&v.name)) == bus
                             })
                             .cloned()

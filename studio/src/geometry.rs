@@ -47,34 +47,28 @@ pub fn index(chart: &Chart, id: &str) -> Option<usize> {
     chart.states.iter().position(|s| s.id == id)
 }
 
-/// Whether state `i` is `of` or inside it.
-pub fn within(chart: &Chart, i: usize, of: usize) -> bool {
-    let mut at = Some(i);
-    for _ in 0..=chart.states.len() {
-        match at {
-            Some(a) if a == of => return true,
-            Some(a) => {
-                at = chart.states[a]
-                    .parent
-                    .as_deref()
-                    .and_then(|p| index(chart, p));
-            }
-            None => return false,
-        }
-    }
-    false
+/// State `i` and what contains it, innermost first. Ends even where a
+/// chart being repaired has a state inside itself.
+fn path(chart: &Chart, i: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(Some(i), |&a| {
+        index(chart, chart.states[a].parent.as_deref()?)
+    })
+    .take(chart.states.len() + 1)
 }
 
-pub fn depth(chart: &Chart, i: usize) -> usize {
-    (0..chart.states.len())
-        .filter(|&a| a != i && within(chart, i, a))
-        .count()
+/// Whether state `i` is `of` or inside it.
+pub fn within(chart: &Chart, i: usize, of: usize) -> bool {
+    path(chart, i).any(|a| a == of)
+}
+
+fn depth(chart: &Chart, i: usize) -> usize {
+    path(chart, i).count()
 }
 
 /// The states from the outside in, so that the inner are drawn on top.
 pub fn order(chart: &Chart) -> Vec<usize> {
     let mut all: Vec<usize> = (0..chart.states.len()).collect();
-    all.sort_by_key(|&i| depth(chart, i));
+    all.sort_by_cached_key(|&i| depth(chart, i));
     all
 }
 

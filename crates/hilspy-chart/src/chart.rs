@@ -27,6 +27,25 @@ pub enum Causality {
     Parameter,
 }
 
+impl Causality {
+    pub const ALL: [Self; 4] = [Self::Input, Self::Output, Self::Local, Self::Parameter];
+
+    /// The name FMI, a chart file and a trace give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Output => "output",
+            Self::Local => "local",
+            Self::Parameter => "parameter",
+        }
+    }
+
+    /// Whether it is set from outside.
+    pub fn is_settable(self) -> bool {
+        matches!(self, Self::Input | Self::Parameter)
+    }
+}
+
 /// The FMI type of a variable.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Type {
@@ -35,6 +54,20 @@ pub enum Type {
     Int32,
     Boolean,
     Enumeration,
+}
+
+impl Type {
+    pub const ALL: [Self; 4] = [Self::Float64, Self::Int32, Self::Boolean, Self::Enumeration];
+
+    /// The name FMI and a chart file give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Float64 => "Float64",
+            Self::Int32 => "Int32",
+            Self::Boolean => "Boolean",
+            Self::Enumeration => "Enumeration",
+        }
+    }
 }
 
 /// An item of an enumeration (a value table entry of a bus signal).
@@ -133,6 +166,28 @@ impl Problem {
     }
 }
 
+/// The output that names the active state: `state` for the outermost
+/// states, `state.X` for those directly inside X.
+pub fn region_name(state: Option<&str>) -> String {
+    state.map_or("state".into(), |s| format!("state.{s}"))
+}
+
+/// Whether a variable of a chart's FMU is one of [`region_name`].
+pub fn is_region(variable: &str) -> bool {
+    variable == "state" || variable.starts_with("state.")
+}
+
+/// What [`region_name`]'s output says when no state is active.
+pub const NO_STATE: &str = "-";
+
+/// Seconds a step or cycle may take.
+pub(crate) fn check_period(what: &str, seconds: f64) -> Result<(), String> {
+    if (1e-4..=3600.0).contains(&seconds) {
+        return Ok(());
+    }
+    Err(format!("{what} is between 0.0001 and 3600 seconds"))
+}
+
 /// The root: the chart itself, above the outermost states.
 pub(crate) type Parent = Option<usize>;
 
@@ -150,10 +205,15 @@ pub(crate) struct Children {
     pub initial: Option<usize>,
 }
 
+impl Children {
+    pub fn parallel(&self) -> bool {
+        self.initial.is_none()
+    }
+}
+
 pub(crate) struct CheckedState {
     pub parent: Parent,
     pub children: Children,
-    pub parallel: bool,
     pub entry: String,
     pub during: String,
     pub exit: String,
@@ -186,10 +246,14 @@ struct Names<'a> {
     variables: HashMap<&'a str, usize>,
     states: HashMap<&'a str, usize>,
     chart: &'a Chart,
-    parents: &'a [Parent],
 }
 
-/// Names as seen from the code of a state (`None`: outside any).
+/// `s` and what contains it, innermost first.
+pub(crate) fn path(s: usize, parent: impl Fn(usize) -> Parent) -> Vec<usize> {
+    std::iter::successors(Some(s), |&s| parent(s)).collect()
+}
+
+/// Names as seen from the code of a state.
 struct View<'a> {
     names: &'a Names<'a>,
     state: usize,
@@ -212,19 +276,22 @@ impl expr::Scope for View<'_> {
         Some(format!("m->active[{i}]"))
     }
 
-    fn elapsed(&self) -> Option<String> {
-        Some(format!("(m->time - m->entered[{}])", self.state))
+    fn elapsed(&self) -> String {
+        format!("(m->time - m->entered[{}])", self.state)
     }
 }
 
-impl Names<'_> {
-    /// `s` and what contains it, innermost first.
-    fn path(&self, s: usize) -> Vec<usize> {
-        let mut path = vec![s];
-        while let Some(p) = self.parents[path[path.len() - 1]] {
-            path.push(p);
-        }
-        path
+#[derive(Default)]
+struct Problems(Vec<Problem>);
+
+impl Problems {
+    fn add(&mut self, kind: &'static str, index: usize, field: &'static str, message: String) {
+        self.0.push(Problem {
+            kind,
+            index,
+            field,
+            message,
+        });
     }
 }
 
@@ -239,15 +306,7 @@ impl Chart {
     }
 
     pub(crate) fn checked(&self) -> Result<Checked, Vec<Problem>> {
-        let mut problems = Vec::new();
-        let mut bad = |kind, index, field, message: String| {
-            problems.push(Problem {
-                kind,
-                index,
-                field,
-                message,
-            });
-        };
+        let mut problems = Problems::default();
         if self.name.is_empty()
             || !self
                 .name
@@ -255,27 +314,22 @@ impl Chart {
                 .all(|c| c.is_ascii_alphanumeric() || c == '_')
             || self.name.starts_with(|c: char| c.is_ascii_digit())
         {
-            bad(
+            problems.add(
                 "chart",
                 0,
                 "name",
                 "the name is ASCII letters, digits and _, and starts with a letter".into(),
             );
         }
-        if !(1e-4..=3600.0).contains(&self.step) {
-            bad(
-                "chart",
-                0,
-                "step",
-                "the step is between 0.0001 and 3600 seconds".into(),
-            );
+        if let Err(e) = check_period("the step", self.step) {
+            problems.add("chart", 0, "step", e);
         }
 
         let mut variables = HashMap::new();
         let mut starts = Vec::new();
         for (i, v) in self.variables.iter().enumerate() {
             if !v.name.split('.').all(expr::is_name) {
-                bad(
+                problems.add(
                     "variable",
                     i,
                     "name",
@@ -283,28 +337,28 @@ impl Chart {
                      (Message.Signal); reserved words such as \"type\" are not allowed"
                         .into(),
                 );
-            } else if v.name == "time" || v.name == "state" || v.name.starts_with("state.") {
-                bad(
+            } else if v.name == "time" || is_region(&v.name) {
+                problems.add(
                     "variable",
                     i,
                     "name",
                     "time, state and state.* are the chart's own".into(),
                 );
             } else if variables.insert(v.name.as_str(), i).is_some() {
-                bad("variable", i, "name", "the name is used twice".into());
+                problems.add("variable", i, "name", "the name is used twice".into());
             }
             if v.ty == Type::Enumeration {
                 let names: HashSet<_> = v.items.iter().map(|i| &i.name).collect();
                 let values: HashSet<_> = v.items.iter().map(|i| i.value).collect();
                 if v.items.is_empty() || names.contains(&String::new()) {
-                    bad(
+                    problems.add(
                         "variable",
                         i,
                         "items",
                         "an enumeration needs items with names".into(),
                     );
                 } else if names.len() < v.items.len() || values.len() < v.items.len() {
-                    bad(
+                    problems.add(
                         "variable",
                         i,
                         "items",
@@ -314,14 +368,14 @@ impl Chart {
             }
             match start(v) {
                 Ok(s) => starts.push(s),
-                Err(e) => bad("variable", i, "start", e),
+                Err(e) => problems.add("variable", i, "start", e),
             }
         }
 
         let mut states = HashMap::new();
         for (i, s) in self.states.iter().enumerate() {
             if !expr::is_name(&s.id) {
-                bad(
+                problems.add(
                     "state",
                     i,
                     "id",
@@ -331,7 +385,7 @@ impl Chart {
                 );
             }
             if states.insert(s.id.as_str(), i).is_some() {
-                bad("state", i, "id", "the name is used twice".into());
+                problems.add("state", i, "id", "the name is used twice".into());
             }
         }
         let mut parents = vec![None; self.states.len()];
@@ -339,7 +393,7 @@ impl Chart {
             if let Some(p) = &s.parent {
                 match states.get(p.as_str()) {
                     Some(&p) => parents[i] = Some(p),
-                    None => bad("state", i, "parent", format!("unknown state {p:?}")),
+                    None => problems.add("state", i, "parent", format!("unknown state {p:?}")),
                 }
             }
         }
@@ -349,37 +403,25 @@ impl Chart {
             while let Some(p) = at {
                 depth += 1;
                 if p == i || depth > parents.len() {
-                    bad("state", i, "parent", "the state is inside itself".into());
+                    problems.add("state", i, "parent", "the state is inside itself".into());
                     break;
                 }
                 at = parents[p];
             }
             if depth > 32 && depth <= parents.len() {
-                bad("state", i, "parent", "too deeply nested".into());
+                problems.add("state", i, "parent", "too deeply nested".into());
             }
         }
-        if !problems.is_empty() {
+        if !problems.0.is_empty() {
             // The rest relies on sound names and nesting.
-            return Err(problems);
+            return Err(problems.0);
         }
-        let mut bad = |kind, index, field, message: String| {
-            problems.push(Problem {
-                kind,
-                index,
-                field,
-                message,
-            });
-        };
 
         if self.states.is_empty() {
-            bad("chart", 0, "states", "the chart has no state".into());
+            problems.add("chart", 0, "states", "the chart has no state".into());
         }
         let mut children = |of: Parent, initial: &Option<String>, parallel: bool| {
             let ids: Vec<usize> = (0..parents.len()).filter(|&i| parents[i] == of).collect();
-            let at = |message: String| match of {
-                Some(i) => ("state", i, "initial", message),
-                None => ("chart", 0, "initial", message),
-            };
             let initial = if ids.is_empty() || parallel {
                 None
             } else {
@@ -387,11 +429,12 @@ impl Chart {
                 match found {
                     Some(i) if ids.contains(&i) => Some(i),
                     _ => {
-                        let (kind, index, field, message) = at(match initial {
+                        let (kind, index) = of.map_or(("chart", 0), |i| ("state", i));
+                        let message = match initial {
                             None => "choose the state entered first".into(),
                             Some(n) => format!("{n:?} is not one of the states directly inside"),
-                        });
-                        bad(kind, index, field, message);
+                        };
+                        problems.add(kind, index, "initial", message);
                         None
                     }
                 }
@@ -410,7 +453,6 @@ impl Chart {
             variables,
             states,
             chart: self,
-            parents: &parents,
         };
         let mut checked = Vec::new();
         for ((i, s), children) in self.states.iter().enumerate().zip(inner) {
@@ -420,7 +462,7 @@ impl Chart {
             };
             let mut code = |field, source: &str| {
                 expr::action(source, &view).unwrap_or_else(|e| {
-                    bad("state", i, field, e);
+                    problems.add("state", i, field, e);
                     String::new()
                 })
             };
@@ -429,7 +471,6 @@ impl Chart {
                 entry: code("entry", &s.entry),
                 during: code("during", &s.during),
                 exit: code("exit", &s.exit),
-                parallel: s.parallel,
                 children,
             });
         }
@@ -438,7 +479,7 @@ impl Chart {
             let mut end = |field, name: &str| {
                 let found = names.states.get(name).copied();
                 if found.is_none() {
-                    bad("transition", i, field, format!("unknown state {name:?}"));
+                    problems.add("transition", i, field, format!("unknown state {name:?}"));
                 }
                 found
             };
@@ -446,14 +487,14 @@ impl Chart {
                 continue;
             };
             // Proper ancestors of both, innermost first.
-            let to_path = names.path(to);
-            let scope = names
-                .path(from)
+            let above = |s| path(s, |s| parents[s]);
+            let to_path = above(to);
+            let scope = above(from)
                 .into_iter()
                 .skip(1)
                 .find(|a| to_path[1..].contains(a));
             if scope.map_or(self.parallel, |s| self.states[s].parallel) {
-                bad(
+                problems.add(
                     "transition",
                     i,
                     "to",
@@ -471,11 +512,11 @@ impl Chart {
                 g => expr::condition(g, &view),
             };
             let guard = guard.unwrap_or_else(|e| {
-                bad("transition", i, "guard", e);
+                problems.add("transition", i, "guard", e);
                 String::new()
             });
             let action = expr::action(&t.action, &view).unwrap_or_else(|e| {
-                bad("transition", i, "action", e);
+                problems.add("transition", i, "action", e);
                 String::new()
             });
             transitions.push(CheckedTransition {
@@ -486,7 +527,7 @@ impl Chart {
                 action,
             });
         }
-        if problems.is_empty() {
+        if problems.0.is_empty() {
             Ok(Checked {
                 states: checked,
                 top,
@@ -494,12 +535,12 @@ impl Chart {
                 starts,
             })
         } else {
-            Err(problems)
+            Err(problems.0)
         }
     }
 }
 
-pub(crate) fn start(v: &Variable) -> Result<Start, String> {
+fn start(v: &Variable) -> Result<Start, String> {
     use serde_json::Value as J;
     let x = v.start.as_f64();
     match (v.ty, &v.start) {

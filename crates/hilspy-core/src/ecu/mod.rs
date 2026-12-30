@@ -13,6 +13,24 @@ mod network;
 #[cfg(test)]
 mod tests;
 
-pub use build::{build_fmu, parse_chart, read_chart};
+use std::fmt::Display;
+use std::path::Path;
+
+use crate::error::{Error, Result};
+
+pub use build::{build_fmu, parse_chart, set_fallback_compiler};
 pub(crate) use engine::Ecus;
-pub use network::{describe_network, load_network, parse_bus};
+pub use hilspy_chart::{CHART_ENTRY, CHART_SUFFIX};
+pub use network::{describe_network, parse_bus};
+
+/// An error in `place`: a file, an ECU, a bus.
+fn config(place: impl Display, e: impl Display) -> Error {
+    Error::Config(format!("{place}: {e}"))
+}
+
+/// Read and parse a file.
+fn read<T>(path: &Path, parse: fn(&str) -> std::result::Result<T, String>) -> Result<T> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| Error::Config(format!("cannot read {}: {e}", path.display())))?;
+    parse(&text).map_err(|e| config(path.display(), e))
+}

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -17,8 +20,10 @@ from hilspy._hilspy import _build_fmu, _describe_network
 
 ECUS = Path(__file__).parent.parent / "examples" / "ecus"
 
+CC = next(filter(None, map(shutil.which, ("cc", "gcc", "clang"))), None)
+ZIG = importlib.util.find_spec("ziglang")
 needs_compiler = pytest.mark.skipif(
-    not any(shutil.which(c) for c in ("cc", "gcc", "clang")) or os.name == "nt",
+    CC is None and ZIG is None,
     reason="building an FMU from a chart needs a C compiler",
 )
 
@@ -51,6 +56,43 @@ def lamp(tmp_path: Path) -> Path:
     system = tmp_path / "system.json"
     system.write_text(json.dumps({"ecus": {"LAMP": {"model": "lamp.chart.json"}}}))
     return system
+
+
+def build_without_compiler(chart: Path, *path: Path) -> subprocess.CompletedProcess[str]:
+    """Build the chart in a process that finds no compiler installed."""
+    code = (
+        "import sys; from hilspy._hilspy import _build_fmu; "
+        "_build_fmu(open(sys.argv[1]).read(), sys.argv[1] + '.fmu')"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "CC"} | {"PATH": ""}
+    env["PYTHONPATH"] = os.pathsep.join([*map(str, path), *filter(None, sys.path)])
+    command = [sys.executable, "-c", code, str(chart)]
+    return subprocess.run(command, env=env, capture_output=True, text=True, timeout=300)
+
+
+@pytest.mark.skipif(CC is None or os.name == "nt", reason="needs a C compiler to stand in")
+def test_ziglang_compiles_where_no_compiler_is_installed(lamp: Path, tmp_path: Path) -> None:
+    package = tmp_path / "path" / "ziglang"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    zig = package / "zig"
+    zig.write_text(
+        f'#!/bin/sh\n[ "$1" = cc ] || exit 1\nshift\nPATH={os.environ["PATH"]!r} exec {CC} "$@"\n'
+    )
+    zig.chmod(0o755)
+    chart = lamp.with_name("lamp.chart.json")
+    done = build_without_compiler(chart, package.parent)
+    assert done.returncode == 0, done.stderr
+    with zipfile.ZipFile(f"{chart}.fmu") as fmu:
+        assert any(n.startswith("binaries/") for n in fmu.namelist())
+
+
+def test_without_any_compiler(lamp: Path) -> None:
+    done = build_without_compiler(lamp.with_name("lamp.chart.json"))
+    if ZIG is None:
+        assert "hilspy[ecu]" in done.stderr
+    else:
+        assert done.returncode == 0, done.stderr
 
 
 @needs_compiler

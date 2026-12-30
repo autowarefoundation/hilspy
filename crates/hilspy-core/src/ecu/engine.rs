@@ -31,13 +31,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hilspy_chart::{Causality, Ecu as Config, Logging, System};
+use hilspy_chart::{is_chart, Causality, Chart, Ecu as Config, System, NEVER, RX_AGE, TX_ENABLE};
 
 use super::fmu::{Fmu, Kind, Variable};
 use super::network::{codec_of, load_network, options_of};
-use super::{build_fmu, read_chart};
+use super::{build_fmu, config, read};
 use crate::channel::Channel;
-use crate::clock::Clock;
+use crate::clock::{ns_after, to_ns, Clock};
 use crate::codec::json;
 use crate::dbc::Database;
 use crate::error::{Error, Result};
@@ -49,8 +49,6 @@ use crate::value::Value;
 
 /// The period of an ECU when neither the system nor its FMU names one.
 const DEFAULT_STEP: f64 = 0.01;
-/// `Message.rx_age` before the first reception.
-const NEVER: f64 = 1e9;
 /// Messages an ECU takes from a bus in one step, so that a flooded bus
 /// cannot stop the simulation.
 const MAX_RECEIVED: usize = 10_000;
@@ -112,6 +110,8 @@ struct Ecu {
     running: bool,
     /// Bus names and, from the start, their channels.
     buses: Vec<String>,
+    /// Whether the codec of each knows the messages from a description.
+    described: Vec<bool>,
     channels: Vec<Channel>,
     start: Vec<(usize, Value)>,
     transmit: Vec<Transmit>,
@@ -135,8 +135,50 @@ fn str(s: impl Into<String>) -> Value {
     Value::Str(s.into())
 }
 
-fn ns(seconds: f64) -> i64 {
-    ((seconds * 1e9).round() as i64).max(1)
+fn ns(seconds: f64) -> Result<i64> {
+    Ok(to_ns(seconds)?.max(1))
+}
+
+/// The networks of the buses, by name (`None`: without a description).
+type Networks<'a> = BTreeMap<&'a str, Option<Database>>;
+
+/// Build the FMU of every chart the ECUs run, each once and at the same
+/// time, into `work`: the files by model.
+fn build_charts<'a>(
+    system: &'a System,
+    dir: &Path,
+    work: &Path,
+) -> Result<BTreeMap<&'a str, PathBuf>> {
+    let charts: BTreeMap<&str, &str> = system
+        .ecus
+        .iter()
+        .filter(|(_, e)| is_chart(&e.model))
+        .map(|(name, e)| (e.model.as_str(), name.as_str()))
+        .collect();
+    let charts: Vec<_> = charts.into_iter().enumerate().collect();
+    let build = |(i, (model, ecu)): (usize, (&'a str, &str))| {
+        let file = work.join(format!("{i}.fmu"));
+        read(&dir.join(model), Chart::parse)
+            .and_then(|chart| build_fmu(&chart, &file))
+            .map(|()| (model, file))
+            .map_err(|e| config(format_args!("ECU {ecu}"), e))
+    };
+    let at_once = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut files = BTreeMap::new();
+    for some in charts.chunks(at_once) {
+        let built: Vec<Result<_>> = std::thread::scope(|s| {
+            let threads: Vec<_> = some.iter().map(|c| s.spawn(|| build(*c))).collect();
+            threads
+                .into_iter()
+                .map(|t| t.join().expect("building does not panic"))
+                .collect()
+        });
+        for b in built {
+            let (model, file) = b?;
+            files.insert(model, file);
+        }
+    }
+    Ok(files)
 }
 
 impl Ecus {
@@ -145,21 +187,22 @@ impl Ecus {
         let trace = o.take_bool("trace", true)?;
         o.finish("ecu://")?;
         let path = Path::new(&endpoint.address);
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| Error::Config(format!("cannot read {}: {e}", path.display())))?;
-        let system =
-            System::parse(&text).map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
+        let system = read(path, System::parse)?;
         let dir = path.parent().unwrap_or(Path::new("")).to_owned();
         let mut networks = BTreeMap::new();
         for (name, bus) in &system.buses {
             let network =
-                load_network(bus, &dir).map_err(|e| Error::Config(format!("bus {name}: {e}")))?;
+                load_network(bus, &dir).map_err(|e| config(format_args!("bus {name}"), e))?;
             networks.insert(name.as_str(), network);
         }
+        let work = tempfile::tempdir()?;
+        let built = build_charts(&system, &dir, work.path())?;
         let mut ecus = Vec::new();
-        for (name, config) in &system.ecus {
-            let ecu = Ecu::load(name, config, &system, &networks, &dir)
-                .map_err(|e| Error::Config(format!("ECU {name}: {e}")))?;
+        for (name, of) in &system.ecus {
+            let file = built.get(of.model.as_str());
+            let file = file.cloned().unwrap_or_else(|| dir.join(&of.model));
+            let ecu = Ecu::load(name, of, &system, &networks, &file)
+                .map_err(|e| config(format_args!("ECU {name}"), e))?;
             ecus.push(ecu);
         }
         let ports = ecus
@@ -366,24 +409,23 @@ impl Engine {
         let mut ecus = std::mem::take(&mut self.ecus);
         for ecu in &mut ecus {
             ecu.connect(&self.system, &self.dir, clock, origin)
-                .map_err(|e| Error::Config(format!("ECU {}: {e}", ecu.name)))?;
+                .map_err(|e| config(format_args!("ECU {}", ecu.name), e))?;
         }
         self.ecus = ecus;
         for ecu in &self.ecus {
             self.emit(shared, "ecu.info", origin, Some(&ecu.name), ecu.info());
-            for w in &ecu.warnings {
-                let fields = vec![("message".into(), str(w))];
-                self.emit(shared, "ecu.error", origin, Some(&ecu.name), fields);
-            }
         }
-        self.each(shared, origin, |ecu, out| ecu.show(out));
+        self.each(shared, origin, Which::All, |ecu, out| {
+            ecu.warnings.drain(..).for_each(|w| out.error(w));
+            ecu.show(out)
+        });
         Ok(())
     }
 
     /// Step the ECUs due at `at`.
     fn run(&mut self, at: i64, shared: &Shared) {
         // First everyone receives, then everyone computes, then sends.
-        self.each(shared, at, |ecu, out| {
+        self.each(shared, at, Which::Due, |ecu, out| {
             let pending = shared
                 .ports
                 .get(&ecu.name)
@@ -391,49 +433,50 @@ impl Engine {
             ecu.receive(at, pending.unwrap_or_default(), out)
         });
         let origin = self.origin;
-        self.each(shared, at, |ecu, out| {
+        self.each(shared, at, Which::Due, |ecu, out| {
             let from = (ecu.next - ecu.step - origin) as f64 * 1e-9;
             ecu.fmu.step(from, ecu.step as f64 * 1e-9)?;
             ecu.show(out)
         });
-        self.each(shared, at, |ecu, out| ecu.send(at, out));
+        self.each(shared, at, Which::Due, |ecu, out| ecu.send(at, out));
         for ecu in self.ecus.iter_mut().filter(|e| e.next <= at) {
             ecu.next += ecu.step;
         }
     }
 
-    /// Do `work` for the ECUs due at `at` and trace what it reports; an
-    /// ECU whose FMU fails stops.
+    /// Do `work` for the ECUs and trace what it reports at `at`; an ECU
+    /// whose FMU fails stops.
     fn each(
         &mut self,
         shared: &Shared,
         at: i64,
+        which: Which,
         mut work: impl FnMut(&mut Ecu, &mut Trace) -> Result<()>,
     ) {
         let mut ecus = std::mem::take(&mut self.ecus);
-        for ecu in ecus.iter_mut().filter(|e| {
-            // At the start nobody is due yet, and everybody shows itself.
-            e.running && (e.next <= at || at == self.origin)
-        }) {
-            let mut out = Trace(Vec::new());
+        for ecu in ecus
+            .iter_mut()
+            .filter(|e| e.running && (which == Which::All || e.next <= at))
+        {
+            let mut out = Trace {
+                on: self.trace,
+                entries: Vec::new(),
+            };
             let result = work(ecu, &mut out);
             for entry in ecu.fmu.take_log() {
-                out.0.push((
-                    "ecu.log",
+                out.add("ecu.log", || {
                     vec![
                         ("status".into(), str(entry.status)),
                         ("category".into(), str(entry.category)),
                         ("message".into(), str(entry.message)),
-                    ],
-                ));
+                    ]
+                });
             }
             if let Err(e) = result {
                 ecu.running = false;
-                let text = format!("{e}; the ECU has stopped");
-                out.0
-                    .push(("ecu.error", vec![("message".into(), str(text))]));
+                out.error(format!("{e}; the ECU has stopped"));
             }
-            for (name, fields) in out.0 {
+            for (name, fields) in out.entries {
                 self.emit(shared, name, at, Some(&ecu.name), fields);
             }
         }
@@ -441,25 +484,42 @@ impl Engine {
     }
 }
 
-/// What an ECU reports: the name of a trace message and its fields.
-struct Trace(Vec<(&'static str, Vec<(String, Value)>)>);
+/// Those to do something with.
+#[derive(Clone, Copy, PartialEq)]
+enum Which {
+    All,
+    Due,
+}
+
+type Fields = Vec<(String, Value)>;
+
+/// What an ECU reports: names of trace messages and their fields. Off,
+/// nothing is made of it.
+struct Trace {
+    on: bool,
+    entries: Vec<(&'static str, Fields)>,
+}
 
 impl Trace {
-    fn message(&mut self, bus: &str, direction: &str, message: &str, fields: Vec<(String, Value)>) {
-        self.0.push((
-            "ecu.message",
+    fn add(&mut self, name: &'static str, fields: impl FnOnce() -> Fields) {
+        if self.on {
+            self.entries.push((name, fields()));
+        }
+    }
+
+    fn message(&mut self, bus: &str, direction: &str, message: &str, fields: Fields) {
+        self.add("ecu.message", || {
             vec![
                 ("bus".into(), str(bus)),
                 ("direction".into(), str(direction)),
                 ("message".into(), str(message)),
                 ("fields".into(), Value::Map(fields)),
-            ],
-        ));
+            ]
+        });
     }
 
     fn error(&mut self, message: String) {
-        self.0
-            .push(("ecu.error", vec![("message".into(), str(message))]));
+        self.add("ecu.error", || vec![("message".into(), str(message))]);
     }
 }
 
@@ -468,20 +528,10 @@ impl Ecu {
         name: &str,
         config: &Config,
         system: &System,
-        networks: &BTreeMap<&str, Option<Database>>,
-        dir: &Path,
+        networks: &Networks,
+        file: &Path,
     ) -> Result<Self> {
-        let logging: &Logging = &config.log;
-        let path = dir.join(&config.model);
-        let fmu = if config.model.ends_with(".json") {
-            let chart = read_chart(&path)?;
-            let work = tempfile::tempdir()?;
-            let file = work.path().join("chart.fmu");
-            build_fmu(&chart, &file)?;
-            Fmu::load(&file, name, logging)?
-        } else {
-            Fmu::load(&path, name, logging)?
-        };
+        let fmu = Fmu::load(file, name, &config.log)?;
         let mut start = Vec::new();
         for (field, value) in &config.start {
             let i = settable(&fmu.variables, field)?;
@@ -493,7 +543,7 @@ impl Ecu {
             .into_iter()
             .map(Into::into)
             .collect();
-        let step = ns(config.step.or(fmu.step).unwrap_or(DEFAULT_STEP));
+        let step = ns(config.step.or(fmu.step).unwrap_or(DEFAULT_STEP))?;
         let mut ecu = Self {
             name: name.to_owned(),
             model: config.model.clone(),
@@ -502,6 +552,10 @@ impl Ecu {
             step,
             next: 0,
             running: true,
+            described: buses
+                .iter()
+                .map(|b| networks[b.as_str()].is_some())
+                .collect(),
             buses,
             channels: Vec::new(),
             start,
@@ -514,28 +568,13 @@ impl Ecu {
     }
 
     /// Find the bus signals of the FMU's inputs and outputs.
-    fn map(&mut self, config: &Config, networks: &BTreeMap<&str, Option<Database>>) -> Result<()> {
-        for (variable, signal) in &config.signals {
+    fn map(&mut self, config: &Config, networks: &Networks) -> Result<()> {
+        for variable in config.signals.keys() {
             if !self.fmu.variables.iter().any(|v| v.name == *variable) {
                 return Err(Error::Config(format!(
                     "signals: the FMU has no variable {variable:?}"
                 )));
             }
-            if !signal.contains('.') {
-                return Err(Error::Config(format!(
-                    "signals: {signal:?} is not Message.Signal"
-                )));
-            }
-        }
-        if let Some(m) = config
-            .cycle
-            .iter()
-            .find(|(_, s)| !(1e-4..=3600.0).contains(*s))
-        {
-            return Err(Error::Config(format!(
-                "cycle: {} is not between 0.0001 and 3600 seconds",
-                m.0
-            )));
         }
         for (i, v) in self.fmu.variables.iter().enumerate() {
             let input = v.causality == Causality::Input;
@@ -552,7 +591,7 @@ impl Ecu {
             }
             let special = matches!(
                 (input, signal, v.kind),
-                (true, "rx_age", _) | (false, "tx_enable", Kind::Boolean)
+                (true, RX_AGE, _) | (false, TX_ENABLE, Kind::Boolean)
             );
             // The bus that has the message (one without a description may).
             let mut bus = None;
@@ -589,6 +628,7 @@ impl Ecu {
                 }
                 continue;
             }
+            let cycle = config.cycle.get(message).map(|s| ns(*s)).transpose()?;
             let t = match self
                 .transmit
                 .iter_mut()
@@ -601,7 +641,7 @@ impl Ecu {
                         bus,
                         signals: Vec::new(),
                         enable: None,
-                        cycle: config.cycle.get(message).map(|s| ns(*s)),
+                        cycle,
                         next: 0,
                         last: None,
                         error: None,
@@ -626,12 +666,11 @@ impl Ecu {
         origin: i64,
     ) -> Result<()> {
         let node = system.ecus.get(&self.name).and_then(|c| c.node.clone());
-        for name in &self.buses {
+        for (name, described) in self.buses.iter().zip(&self.described) {
             let bus = &system.buses[name];
             let codec = codec_of(bus, dir);
             let mut options = options_of(bus);
-            let described = ["dbc", "fibex"].contains(&codec.split(':').next().unwrap_or(""));
-            if described {
+            if *described {
                 if let Some(node) = &node {
                     options.insert("ecu", str(node));
                 }
@@ -641,7 +680,7 @@ impl Ecu {
                 }
             }
             let channel = Channel::open_on(&bus.url, &codec, options, clock.cloned())
-                .map_err(|e| Error::Config(format!("bus {name}: {e}")))?;
+                .map_err(|e| config(format_args!("bus {name}"), e))?;
             self.channels.push(channel);
         }
         for t in &mut self.transmit {
@@ -649,14 +688,14 @@ impl Ecu {
                 let m = Message::new(t.message.clone(), Vec::new());
                 t.cycle = self.channels[t.bus]
                     .cycle_time(&m)
-                    .map(|d| ns(d.as_secs_f64()));
+                    .map(|d| ns_after(0, d).max(1));
             }
             t.next = origin + self.step;
         }
         let ages: Vec<usize> = self.receive.values().filter_map(|r| r.age).collect();
         let mut start = std::mem::take(&mut self.start);
         start.extend(ages.into_iter().map(|i| (i, Value::Float(NEVER))));
-        self.fmu.initialize(0.0, &start)?;
+        self.fmu.initialize(&start)?;
         self.next = origin + self.step;
         Ok(())
     }
@@ -667,12 +706,6 @@ impl Ecu {
             .variables
             .iter()
             .map(|v| {
-                let causality = match v.causality {
-                    Causality::Input => "input",
-                    Causality::Output => "output",
-                    Causality::Local => "local",
-                    Causality::Parameter => "parameter",
-                };
                 let items = v
                     .items
                     .iter()
@@ -686,7 +719,7 @@ impl Ecu {
                 Value::Map(vec![
                     ("name".into(), str(&v.name)),
                     ("type".into(), str(format!("{:?}", v.kind))),
-                    ("causality".into(), str(causality)),
+                    ("causality".into(), str(v.causality.name())),
                     ("fixed".into(), Value::Bool(v.fixed)),
                     ("unit".into(), str(v.unit.as_deref().unwrap_or_default())),
                     ("items".into(), Value::List(items)),
@@ -706,6 +739,9 @@ impl Ecu {
 
     /// Report the variables that changed.
     fn show(&mut self, out: &mut Trace) -> Result<()> {
+        if !out.on {
+            return Ok(());
+        }
         let mut changed = Vec::new();
         for (i, v) in self.fmu.variables.iter().enumerate() {
             let value = self.fmu.get(i)?;
@@ -715,8 +751,9 @@ impl Ecu {
             }
         }
         if !changed.is_empty() {
-            out.0
-                .push(("ecu.values", vec![("values".into(), Value::Map(changed))]));
+            out.add("ecu.values", || {
+                vec![("values".into(), Value::Map(changed))]
+            });
         }
         Ok(())
     }
@@ -755,7 +792,7 @@ impl Ecu {
                         Err(e) => out.error(format!("{name}: {e}")),
                     }
                 }
-                out.message(bus, "rx", name, m.fields.clone());
+                out.message(bus, "rx", name, m.fields);
             }
         }
         for r in self.receive.values() {
@@ -810,11 +847,11 @@ impl Ecu {
                 .zip(values.iter().cloned())
                 .collect();
             t.last = Some(values);
-            let message = Message::new(t.message.clone(), fields.clone());
+            let message = Message::new(t.message.clone(), fields);
             match self.channels[t.bus].send(&message) {
                 Ok(()) => {
                     t.error = None;
-                    out.message(&self.buses[t.bus], "tx", &t.message, fields);
+                    out.message(&self.buses[t.bus], "tx", &t.message, message.fields);
                 }
                 Err(e) => {
                     let text = format!("sending {}: {e}", t.message);

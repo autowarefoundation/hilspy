@@ -2,8 +2,24 @@
 
 use std::collections::BTreeMap;
 
+use crate::chart::{check_period, Item};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+/// The input `Message.rx_age`: seconds since the message was last received.
+pub const RX_AGE: &str = "rx_age";
+/// `rx_age` before the first reception.
+pub const NEVER: f64 = 1e9;
+/// The boolean output `Message.tx_enable`: whether the message is sent.
+pub const TX_ENABLE: &str = "tx_enable";
+
+/// The end of the name of a chart file.
+pub const CHART_SUFFIX: &str = ".chart.json";
+
+/// Whether a model file is a chart; else it is an FMU.
+pub fn is_chart(model: &str) -> bool {
+    model.ends_with(CHART_SUFFIX)
+}
 
 /// A bus, as `hilspy.open` takes it. The DBC or FIBEX file in `codec` is
 /// relative to the system file.
@@ -48,6 +64,22 @@ pub struct Ecu {
     pub log: Logging,
 }
 
+impl Ecu {
+    /// What can be wrong without a look at the model.
+    fn check(&self) -> Result<(), String> {
+        if let Some(s) = self.step {
+            check_period("the step", s)?;
+        }
+        for (message, s) in &self.cycle {
+            check_period(&format!("cycle: that of {message}"), *s)?;
+        }
+        match self.signals.values().find(|s| !s.contains('.')) {
+            Some(s) => Err(format!("signals: {s:?} is not Message.Signal")),
+            None => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Logging {
@@ -67,6 +99,34 @@ impl Logging {
     }
 }
 
+/// What the network description of a bus says, for the editor.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Network {
+    pub nodes: Vec<String>,
+    pub messages: Vec<Message>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub name: String,
+    pub comment: String,
+    pub transmitters: Vec<String>,
+    pub receivers: Vec<String>,
+    /// Seconds.
+    pub cycle: Option<f64>,
+    pub signals: Vec<Signal>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Signal {
+    pub name: String,
+    pub unit: String,
+    pub integer: bool,
+    pub bits: u32,
+    pub comment: String,
+    pub choices: Vec<Item>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct System {
@@ -83,11 +143,7 @@ impl System {
             if let Some(b) = ecu.buses.iter().find(|b| !system.buses.contains_key(*b)) {
                 return Err(format!("ECU {name}: unknown bus {b:?}"));
             }
-            if ecu.step.is_some_and(|s| !(1e-4..=3600.0).contains(&s)) {
-                return Err(format!(
-                    "ECU {name}: the step is between 0.0001 and 3600 seconds"
-                ));
-            }
+            ecu.check().map_err(|e| format!("ECU {name}: {e}"))?;
         }
         Ok(system)
     }

@@ -436,8 +436,11 @@ a state with states inside). The studio, a WebAssembly page, checks all of
 it as you type; *Export FMU* saves an FMU with its C source and the chart,
 for this computer's platform.
 
-Building a chart needs a C compiler (`cc`, `gcc`, `clang`, or `$CC`); running
-an FMU of another tool does not. An FMU is native code that runs with your
+A chart is compiled when it is run. hilspy uses `$CC` or the C compiler
+installed (`cc`, `gcc`, `clang`; `cl` on Windows); on a computer without one,
+`pip install "hilspy[ecu]"` brings one along (Zig's, about 100 MB to
+download) and there is nothing to set up. Running an FMU of another tool needs
+no compiler. An FMU is native code that runs with your
 rights: open only system files and FMUs you trust. The studio serves this
 computer only. Bus simulation inside FMUs (FMI-LS-BUS) is not supported.
 

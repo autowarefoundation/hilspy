@@ -4,8 +4,9 @@ use std::time::Duration;
 use hilspy_chart::{Chart, Logging};
 use serde_json::json;
 
+use super::build::find_compiler;
 use super::fmu::Fmu;
-use super::{build_fmu, read_chart};
+use super::{build_fmu, read};
 use crate::{Channel, Clock, Message, Options, Value};
 
 /// FMUs are built with the machine's C compiler; without one there is
@@ -38,7 +39,7 @@ impl Model {
         let file = dir.path().join("model.fmu");
         build_fmu(&chart, &file).unwrap();
         let mut fmu = Fmu::load(&file, "model", &Logging::All(true)).unwrap();
-        fmu.initialize(0.0, &[]).unwrap();
+        fmu.initialize(&[]).unwrap();
         let step = fmu.step.unwrap();
         assert_eq!(step, chart.step);
         Self {
@@ -480,5 +481,22 @@ fn explains_bad_systems() {
     }
     let e = open(json!({"buses": {"b": {"url": "mem://x", "codec": "dbc:no.dbc"}}}));
     assert!(e.contains("bus b"), "{e}");
-    assert!(read_chart(&dir.path().join("bad.fmu")).is_err());
+    assert!(read(&dir.path().join("bad.fmu"), Chart::parse).is_err());
+}
+
+#[test]
+fn a_compiler_is_brought_only_where_none_is_installed() {
+    let brought = || Some(("zig".into(), vec!["cc".to_owned()]));
+    let find = |cc: &str, path: &Path| find_compiler(cc, path.as_os_str(), brought);
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(find("", dir.path()).unwrap(), brought().unwrap());
+    let e = find_compiler("", dir.path().as_os_str(), || None).unwrap_err();
+    assert!(e.to_string().contains("hilspy[ecu]"), "{e}");
+    let gcc = dir
+        .path()
+        .join(format!("gcc{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&gcc, "").unwrap();
+    assert_eq!(find("", dir.path()).unwrap(), (gcc, Vec::new()));
+    let chosen = ("ccache".into(), vec!["gcc".to_owned()]);
+    assert_eq!(find("ccache gcc", dir.path()).unwrap(), chosen);
 }

@@ -8,6 +8,22 @@ use pyo3::prelude::*;
 
 use crate::errors::IntoPyResult;
 
+/// The names the studio shares with the core, and the C compiler of the
+/// `ziglang` package (`hilspy[ecu]`) for a machine without one.
+pub(crate) fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("_CHART_ENTRY", ecu::CHART_ENTRY)?;
+    m.add("_CHART_SUFFIX", ecu::CHART_SUFFIX)?;
+    ecu::set_fallback_compiler(|| {
+        Python::attach(|py| {
+            let package = py.import("ziglang").ok()?;
+            let file: PathBuf = package.getattr("__file__").ok()?.extract().ok()?;
+            let zig = file.with_file_name(format!("zig{}", std::env::consts::EXE_SUFFIX));
+            zig.is_file().then(|| (zig, vec!["cc".into()]))
+        })
+    });
+    Ok(())
+}
+
 /// Build the FMU of the state chart `chart` (the text of a `*.chart.json`)
 /// into the file `path`.
 #[pyfunction(name = "_build_fmu")]

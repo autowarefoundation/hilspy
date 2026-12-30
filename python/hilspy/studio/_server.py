@@ -23,7 +23,6 @@ TYPES = {
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".wasm": "application/wasm",
-    ".svg": "image/svg+xml",
 }
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 MAX_BODY = 32 << 20
@@ -36,13 +35,9 @@ STREAM_BATCH = 20_000
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, project: Project, port: int) -> None:
+    def __init__(self, project: Project, port: int = 0) -> None:
         self.project = project
         super().__init__(("127.0.0.1", port), Handler)
-
-
-def make_server(project: Project, port: int = 0) -> Server:
-    return Server(project, port)
 
 
 def _is_loopback(netloc: str) -> bool:

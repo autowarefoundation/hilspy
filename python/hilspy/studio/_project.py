@@ -9,10 +9,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import hilspy
-from hilspy._hilspy import _build_fmu, _describe_network
+from hilspy._hilspy import _CHART_ENTRY, _CHART_SUFFIX, _build_fmu, _describe_network
 
-# Where an FMU built from a chart keeps it (hilspy_chart::CHART_ENTRY).
-CHART_ENTRY = "extra/io.github.autowarefoundation.hilspy/chart.json"
 #: Trace messages kept of a run; the oldest go first.
 HISTORY = 400_000
 #: Seconds between two advances of the simulation.
@@ -64,10 +62,10 @@ class Project:
             try:
                 if model.endswith(".fmu"):
                     with zipfile.ZipFile(self.directory / model) as fmu:
-                        if CHART_ENTRY in fmu.namelist():
-                            charts[model] = json.loads(fmu.read(CHART_ENTRY))
+                        if _CHART_ENTRY in fmu.namelist():
+                            charts[model] = json.loads(fmu.read(_CHART_ENTRY))
                 else:
-                    text = self._model(model, ".chart.json").read_text(encoding="utf-8")
+                    text = self._model(model, _CHART_SUFFIX).read_text(encoding="utf-8")
                     charts[model] = json.loads(text)
             except (OSError, ValueError, zipfile.BadZipFile) as e:
                 errors[model] = str(e)
@@ -92,7 +90,7 @@ class Project:
         if not isinstance(system, dict) or not isinstance(charts, dict):
             raise ValueError("a system and its charts are needed")
         with self._lock:
-            paths = {self._model(name, ".chart.json"): chart for name, chart in charts.items()}
+            paths = {self._model(name, _CHART_SUFFIX): chart for name, chart in charts.items()}
             for path, chart in paths.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 _write(path, json.dumps(chart, indent=2, ensure_ascii=False) + "\n")
@@ -136,7 +134,8 @@ class Run:
         self._error: str | None = None
         self.speed(speed)
         self._clock = hilspy.Clock()
-        self._channel = hilspy.open(f"ecu://{system}", "json", clock=self._clock)
+        # The JSON lines go to the page as they are.
+        self._channel = hilspy.open(f"ecu://{system}", clock=self._clock)
         self._collect()
         self._thread = threading.Thread(target=self._loop, name="hilspy-studio-run", daemon=True)
         self._thread.start()
@@ -145,7 +144,7 @@ class Run:
         events = []
         while (m := self._channel.recv(timeout=0)) is not None:
             if m.data is not None:
-                events.append(m.data.decode())
+                events.append(m.data.decode().rstrip("\n"))
         with self._changed:
             self._events += events
             if len(self._events) > HISTORY * 5 // 4:
@@ -206,7 +205,8 @@ class Run:
             self._changed.notify_all()
 
     def set(self, ecu: str, values: dict[str, Any]) -> None:
-        self._channel.send(ecu, values)
+        line = json.dumps({"name": ecu, "fields": values})
+        self._channel.send(hilspy.Message(data=line.encode()))
 
     def stop(self) -> None:
         with self._changed:
@@ -221,7 +221,6 @@ class Run:
             "running": not self._stopping,
             "paused": self._paused,
             "speed": self._speed,
-            "t": self._clock.now,
             "error": self._error,
         }
 

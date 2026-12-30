@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use hilspy_chart::{Causality, Chart, Item, Problem, System, Type, Variable};
+use hilspy_chart::{
+    is_chart, Causality, Chart, Network, Problem, Signal as BusSignal, System, Type, Variable,
+};
 use leptos::prelude::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -10,31 +12,6 @@ use serde_json::{json, Value};
 use crate::api;
 use crate::geometry;
 use crate::trace::Trace;
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct Network {
-    pub nodes: Vec<String>,
-    pub messages: Vec<Message>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct Message {
-    pub name: String,
-    pub comment: String,
-    pub transmitters: Vec<String>,
-    pub cycle: Option<f64>,
-    pub signals: Vec<Signal>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct Signal {
-    pub name: String,
-    pub unit: String,
-    pub integer: bool,
-    pub bits: u32,
-    pub comment: String,
-    pub choices: Vec<Item>,
-}
 
 /// The answer about a bus: its network (none: the codec has no
 /// description), or why it cannot be read.
@@ -52,7 +29,6 @@ pub struct Status {
     pub running: bool,
     pub paused: bool,
     pub speed: f64,
-    pub t: f64,
     pub error: Option<String>,
 }
 
@@ -148,7 +124,6 @@ impl Store {
 
     /// The moment the page shows.
     pub fn now(&self) -> f64 {
-        self.version.track();
         self.cursor
             .get()
             .unwrap_or_else(|| self.with_trace(|t| t.end))
@@ -172,15 +147,34 @@ impl Store {
         self.model_of(&self.ecu.get()?)
     }
 
+    /// Read the chart of an ECU.
+    pub fn with_chart_of<T>(&self, ecu: &str, read: impl FnOnce(&Chart) -> T) -> Option<T> {
+        let model = self.model_of(ecu)?;
+        self.charts.with(|c| c.get(&model).map(read))
+    }
+
+    pub fn has_chart(&self, ecu: &str) -> bool {
+        self.with_chart_of(ecu, |_| ()).is_some()
+    }
+
+    /// Read the chart shown.
+    pub fn with_chart<T>(&self, read: impl FnOnce(&Chart) -> T) -> Option<T> {
+        self.with_chart_of(&self.ecu.get()?, read)
+    }
+
     /// The chart shown.
     pub fn chart(&self) -> Option<Chart> {
-        let model = self.model()?;
-        self.charts.with(|c| c.get(&model).cloned())
+        self.with_chart(Clone::clone)
+    }
+
+    pub fn ecu_names(&self) -> Memo<Vec<String>> {
+        let system = self.system;
+        Memo::new(move |_| system.with(|s| s.ecus.keys().cloned().collect()))
     }
 
     /// Whether the chart shown is a file of its own, not a part of an FMU.
     pub fn editable(&self) -> bool {
-        self.model().is_some_and(|m| m.ends_with(".chart.json"))
+        self.model().is_some_and(|m| is_chart(&m))
     }
 
     pub fn select_ecu(&self, name: Option<String>) {
@@ -193,17 +187,24 @@ impl Store {
     /// Remember what is there before a change. Changes with the same `key`
     /// (typing into one field) are undone together.
     pub fn remember(&self, key: &str) {
-        let now = (self.system.get_untracked(), self.charts.get_untracked());
-        self.undo.update_value(|u| {
-            if key.is_empty() || u.last().is_none_or(|(k, _)| k != key) {
+        let typing = self
+            .undo
+            .with_value(|u| !key.is_empty() && u.last().is_some_and(|(k, _)| k == key));
+        if !typing {
+            let now = self.snapshot();
+            self.undo.update_value(|u| {
                 u.push((key.to_owned(), now));
                 if u.len() > 200 {
                     u.remove(0);
                 }
-            }
-        });
+            });
+        }
         self.redo.set_value(Vec::new());
         self.changed();
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        (self.system.get_untracked(), self.charts.get_untracked())
     }
 
     fn changed(&self) {
@@ -216,10 +217,7 @@ impl Store {
 
     /// Change the chart shown.
     pub fn edit(&self, key: &str, change: impl FnOnce(&mut Chart)) {
-        let Some(model) = self
-            .model_untracked()
-            .filter(|m| m.ends_with(".chart.json"))
-        else {
+        let Some(model) = untrack(|| self.model()).filter(|m| is_chart(m)) else {
             return;
         };
         self.remember(&if key.is_empty() {
@@ -227,15 +225,18 @@ impl Store {
         } else {
             format!("{model} {key}")
         });
-        self.charts.update(|c| {
-            if let Some(c) = c.get_mut(&model) {
-                change(c);
-            }
-        });
+        self.change(change);
     }
 
-    fn model_untracked(&self) -> Option<String> {
-        untrack(|| self.model())
+    /// Change the chart shown as a part of the last undo step.
+    pub fn change(&self, change: impl FnOnce(&mut Chart)) {
+        if let Some(model) = untrack(|| self.model()) {
+            self.charts.update(|c| {
+                if let Some(c) = c.get_mut(&model) {
+                    change(c);
+                }
+            });
+        }
     }
 
     pub fn edit_system(&self, key: &str, change: impl FnOnce(&mut System)) {
@@ -244,7 +245,7 @@ impl Store {
     }
 
     pub fn undo(&self) {
-        let now = (self.system.get_untracked(), self.charts.get_untracked());
+        let now = self.snapshot();
         if let Some((_, old)) = self.undo.try_update_value(Vec::pop).flatten() {
             self.redo.update_value(|r| r.push(now));
             self.restore(old);
@@ -252,7 +253,7 @@ impl Store {
     }
 
     pub fn redo(&self) {
-        let now = (self.system.get_untracked(), self.charts.get_untracked());
+        let now = self.snapshot();
         if let Some(next) = self.redo.try_update_value(Vec::pop).flatten() {
             self.undo.update_value(|u| u.push((String::new(), now)));
             self.restore(next);
@@ -316,9 +317,7 @@ impl Store {
             .charts
             .get_untracked()
             .into_iter()
-            .filter(|(m, _)| {
-                m.ends_with(".chart.json") && system.ecus.values().any(|e| e.model == *m)
-            })
+            .filter(|(m, _)| is_chart(m) && system.ecus.values().any(|e| e.model == *m))
             .collect();
         match api::post("/api/save", &json!({"system": system, "charts": charts})).await {
             Ok(()) => {
@@ -385,7 +384,10 @@ impl Store {
                     t.add(e);
                 }
             });
-            self.version.update(|v| *v += 1);
+            // A log on show stays as it is.
+            if self.loaded.with_value(Option::is_none) {
+                self.version.update(|v| *v += 1);
+            }
         }
     }
 
@@ -460,7 +462,7 @@ impl Store {
 }
 
 /// The variable of a chart for a signal of a bus.
-pub fn variable_of(message: &str, s: &Signal, causality: Causality) -> Variable {
+pub fn variable_of(message: &str, s: &BusSignal, causality: Causality) -> Variable {
     Variable {
         name: format!("{message}.{}", s.name),
         causality,

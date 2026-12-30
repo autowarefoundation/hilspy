@@ -74,7 +74,8 @@ jobs:
         run: |
           # The wheel alone must import: test dependencies (cantools, ...)
           # pull in packages the package itself may not declare.
-          python -m pip install dist/*.whl
+          # With the C compiler for state charts (the extra `ecu`).
+          python -m pip install "$(ls dist/*.whl)[ecu]"
           python -c "import hilspy; print(hilspy.__version__)"
           python -m hilspy.studio --help
           python -c "from hilspy.studio._server import STATIC; assert (STATIC / 'studio_bg.wasm').exists()"

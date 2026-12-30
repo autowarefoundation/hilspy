@@ -315,7 +315,10 @@ of its own.
   time and the log, but it does not describe state machines. So the logic is
   drawn as a chart of our own (`hilspy-chart`) and *built into* an FMI 3.0
   FMU: C source generated from the chart, compiled by the host's compiler
-  (`build.rs`). Charts and FMUs of other tools then run the same way, and
+  (`build.rs`), or by the `ziglang` package's (the extra `hilspy[ecu]`) on a
+  host without one: `hilspy-python` tells the core where it is. It is a
+  compiler in a wheel for Linux, macOS and Windows; an embedded one (TinyCC)
+  has no usable macOS output and is LGPL. Charts and FMUs of other tools then run the same way, and
   the FMU of a chart runs in other tools. It carries its chart
   (`extra/io.github.autowarefoundation.hilspy/chart.json`), which the studio
   shows.

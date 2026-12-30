@@ -2,25 +2,26 @@
  * generated chart.c after `Model`, `variables`, `chart_init` and `chart_run`.
  * Written by hilspy (Apache-2.0). */
 
-static bool h_invalid(const Model *m) { return m == NULL; }
-
-static void h_reset(Model *m) {
-    fmi3LogMessageCallback log = m->log;
-    void *env = m->env;
-    bool events = m->events;
-    memset(m, 0, sizeof *m);
-    m->log = log;
-    m->env = env;
-    m->events = events;
-    chart_defaults(m);
+/* Another state (none: a new one) for `m`, which keeps its logger. */
+static void h_replace(Model *m, const Model *by) {
+    Model old = *m;
+    if (by) *m = *by;
+    else memset(m, 0, sizeof *m);
+    m->log = old.log;
+    m->env = old.env;
+    m->events = old.events;
 }
+
+/* A function of FMI that a chart has no use for. */
+#define H_REFUSE(NAME, ...) \
+    fmi3Status NAME(__VA_ARGS__) { return fmi3Error; }
 
 const char *fmi3GetVersion(void) { return fmi3Version; }
 
 /* No category means all of them. */
 fmi3Status fmi3SetDebugLogging(fmi3Instance i, fmi3Boolean on, size_t n, const fmi3String c[]) {
     Model *m = (Model *)i;
-    if (h_invalid(m)) return fmi3Error;
+    if (m == NULL) return fmi3Error;
     if (n == 0) m->events = on;
     for (size_t k = 0; k < n; k++) {
         if (c[k] != NULL && strcmp(c[k], "logEvents") == 0) m->events = on;
@@ -72,7 +73,7 @@ fmi3Status fmi3EnterInitializationMode(
     fmi3Boolean stop_defined, fmi3Float64 stop) {
     Model *m = (Model *)i;
     (void)tolerance_defined; (void)tolerance; (void)stop_defined; (void)stop;
-    if (h_invalid(m)) return fmi3Error;
+    if (m == NULL) return fmi3Error;
     m->start = start;
     m->time = start;
     return fmi3OK;
@@ -80,18 +81,19 @@ fmi3Status fmi3EnterInitializationMode(
 
 fmi3Status fmi3ExitInitializationMode(fmi3Instance i) {
     Model *m = (Model *)i;
-    if (h_invalid(m)) return fmi3Error;
+    if (m == NULL) return fmi3Error;
     chart_init(m);
     return fmi3OK;
 }
 
-fmi3Status fmi3EnterEventMode(fmi3Instance i) { (void)i; return fmi3Error; }
-fmi3Status fmi3EnterStepMode(fmi3Instance i) { (void)i; return fmi3Error; }
-fmi3Status fmi3Terminate(fmi3Instance i) { return h_invalid(i) ? fmi3Error : fmi3OK; }
+H_REFUSE(fmi3EnterEventMode, fmi3Instance i)
+H_REFUSE(fmi3EnterStepMode, fmi3Instance i)
+fmi3Status fmi3Terminate(fmi3Instance i) { return i == NULL ? fmi3Error : fmi3OK; }
 
 fmi3Status fmi3Reset(fmi3Instance i) {
-    if (h_invalid(i)) return fmi3Error;
-    h_reset((Model *)i);
+    if (i == NULL) return fmi3Error;
+    h_replace((Model *)i, NULL);
+    chart_defaults((Model *)i);
     return fmi3OK;
 }
 
@@ -100,7 +102,7 @@ fmi3Status fmi3DoStep(
     fmi3Boolean *event_needed, fmi3Boolean *terminate, fmi3Boolean *early, fmi3Float64 *last) {
     Model *m = (Model *)i;
     (void)no_rollback;
-    if (h_invalid(m) || !(h > 0)) return fmi3Error;
+    if (m == NULL || !(h > 0)) return fmi3Error;
     /* Every run of the chart due up to the end of the step. */
     for (;;) {
         double due = m->start + (double)(m->runs + 1) * H_STEP;
@@ -126,7 +128,7 @@ static void *h_find(Model *m, fmi3ValueReference vr, char type, bool set) {
 #define H_ACCESS(T, TAG)                                                                          \
     fmi3Status fmi3Get##T(fmi3Instance i, const fmi3ValueReference vr[], size_t n,                \
                           fmi3##T values[], size_t nv) {                                          \
-        if (h_invalid(i) || n != nv) return fmi3Error;                                            \
+        if (i == NULL || n != nv) return fmi3Error;                                            \
         for (size_t k = 0; k < n; k++) {                                                          \
             fmi3##T *p = (fmi3##T *)h_find((Model *)i, vr[k], TAG, false);                        \
             if (p == NULL) return fmi3Error;                                                      \
@@ -136,7 +138,7 @@ static void *h_find(Model *m, fmi3ValueReference vr, char type, bool set) {
     }                                                                                             \
     fmi3Status fmi3Set##T(fmi3Instance i, const fmi3ValueReference vr[], size_t n,                \
                           const fmi3##T values[], size_t nv) {                                    \
-        if (h_invalid(i) || n != nv) return fmi3Error;                                            \
+        if (i == NULL || n != nv) return fmi3Error;                                            \
         for (size_t k = 0; k < n; k++) {                                                          \
             fmi3##T *p = (fmi3##T *)h_find((Model *)i, vr[k], TAG, true);                         \
             if (p == NULL) return fmi3Error;                                                      \
@@ -180,19 +182,12 @@ fmi3Status fmi3SetClock(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
     return n ? fmi3Error : fmi3OK;
 }
 
-fmi3Status fmi3GetNumberOfVariableDependencies(fmi3Instance i, fmi3ValueReference vr, size_t *n) {
-    (void)i; (void)vr; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3GetVariableDependencies(
-    fmi3Instance i, fmi3ValueReference dependent, size_t e1[], fmi3ValueReference independents[],
-    size_t e2[], fmi3DependencyKind kinds[], size_t n) {
-    (void)i; (void)dependent; (void)e1; (void)independents; (void)e2; (void)kinds; (void)n;
-    return fmi3Error;
-}
+H_REFUSE(fmi3GetNumberOfVariableDependencies, fmi3Instance i, fmi3ValueReference vr, size_t *n)
+H_REFUSE(fmi3GetVariableDependencies, fmi3Instance i, fmi3ValueReference dependent, size_t e1[],
+         fmi3ValueReference independents[], size_t e2[], fmi3DependencyKind kinds[], size_t n)
 
 fmi3Status fmi3GetFMUState(fmi3Instance i, fmi3FMUState *state) {
-    if (h_invalid(i) || state == NULL) return fmi3Error;
+    if (i == NULL || state == NULL) return fmi3Error;
     if (*state == NULL) *state = malloc(sizeof(Model));
     if (*state == NULL) return fmi3Error;
     memcpy(*state, i, sizeof(Model));
@@ -200,14 +195,8 @@ fmi3Status fmi3GetFMUState(fmi3Instance i, fmi3FMUState *state) {
 }
 fmi3Status fmi3SetFMUState(fmi3Instance i, fmi3FMUState state) {
     Model *m = (Model *)i;
-    if (h_invalid(m) || state == NULL) return fmi3Error;
-    fmi3LogMessageCallback log = m->log;
-    void *env = m->env;
-    bool events = m->events;
-    memcpy(m, state, sizeof *m);
-    m->log = log;
-    m->env = env;
-    m->events = events;
+    if (m == NULL || state == NULL) return fmi3Error;
+    h_replace(m, (const Model *)state);
     return fmi3OK;
 }
 fmi3Status fmi3FreeFMUState(fmi3Instance i, fmi3FMUState *state) {
@@ -218,121 +207,47 @@ fmi3Status fmi3FreeFMUState(fmi3Instance i, fmi3FMUState *state) {
     }
     return fmi3OK;
 }
-fmi3Status fmi3SerializedFMUStateSize(fmi3Instance i, fmi3FMUState s, size_t *n) {
-    (void)i; (void)s; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3SerializeFMUState(fmi3Instance i, fmi3FMUState s, fmi3Byte b[], size_t n) {
-    (void)i; (void)s; (void)b; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3DeserializeFMUState(fmi3Instance i, const fmi3Byte b[], size_t n, fmi3FMUState *s) {
-    (void)i; (void)b; (void)n; (void)s;
-    return fmi3Error;
-}
+H_REFUSE(fmi3SerializedFMUStateSize, fmi3Instance i, fmi3FMUState s, size_t *n)
+H_REFUSE(fmi3SerializeFMUState, fmi3Instance i, fmi3FMUState s, fmi3Byte b[], size_t n)
+H_REFUSE(fmi3DeserializeFMUState, fmi3Instance i, const fmi3Byte b[], size_t n, fmi3FMUState *s)
 
-fmi3Status fmi3GetDirectionalDerivative(
-    fmi3Instance i, const fmi3ValueReference u[], size_t nu, const fmi3ValueReference k[],
-    size_t nk, const fmi3Float64 seed[], size_t ns, fmi3Float64 s[], size_t n) {
-    (void)i; (void)u; (void)nu; (void)k; (void)nk; (void)seed; (void)ns; (void)s; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3GetAdjointDerivative(
-    fmi3Instance i, const fmi3ValueReference u[], size_t nu, const fmi3ValueReference k[],
-    size_t nk, const fmi3Float64 seed[], size_t ns, fmi3Float64 s[], size_t n) {
-    (void)i; (void)u; (void)nu; (void)k; (void)nk; (void)seed; (void)ns; (void)s; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3EnterConfigurationMode(fmi3Instance i) { (void)i; return fmi3Error; }
-fmi3Status fmi3ExitConfigurationMode(fmi3Instance i) { (void)i; return fmi3Error; }
-fmi3Status fmi3GetIntervalDecimal(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
-                                  fmi3Float64 v[], fmi3IntervalQualifier q[]) {
-    (void)i; (void)vr; (void)n; (void)v; (void)q;
-    return fmi3Error;
-}
-fmi3Status fmi3GetIntervalFraction(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
-                                   fmi3UInt64 c[], fmi3UInt64 r[], fmi3IntervalQualifier q[]) {
-    (void)i; (void)vr; (void)n; (void)c; (void)r; (void)q;
-    return fmi3Error;
-}
-fmi3Status fmi3GetShiftDecimal(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
-                               fmi3Float64 v[]) {
-    (void)i; (void)vr; (void)n; (void)v;
-    return fmi3Error;
-}
-fmi3Status fmi3GetShiftFraction(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
-                                fmi3UInt64 c[], fmi3UInt64 r[]) {
-    (void)i; (void)vr; (void)n; (void)c; (void)r;
-    return fmi3Error;
-}
-fmi3Status fmi3SetIntervalDecimal(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
-                                  const fmi3Float64 v[]) {
-    (void)i; (void)vr; (void)n; (void)v;
-    return fmi3Error;
-}
-fmi3Status fmi3SetIntervalFraction(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
-                                   const fmi3UInt64 c[], const fmi3UInt64 r[]) {
-    (void)i; (void)vr; (void)n; (void)c; (void)r;
-    return fmi3Error;
-}
-fmi3Status fmi3SetShiftDecimal(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
-                               const fmi3Float64 v[]) {
-    (void)i; (void)vr; (void)n; (void)v;
-    return fmi3Error;
-}
-fmi3Status fmi3SetShiftFraction(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
-                                const fmi3UInt64 c[], const fmi3UInt64 r[]) {
-    (void)i; (void)vr; (void)n; (void)c; (void)r;
-    return fmi3Error;
-}
-fmi3Status fmi3EvaluateDiscreteStates(fmi3Instance i) { (void)i; return fmi3Error; }
-fmi3Status fmi3UpdateDiscreteStates(
-    fmi3Instance i, fmi3Boolean *a, fmi3Boolean *b, fmi3Boolean *c, fmi3Boolean *d,
-    fmi3Boolean *e, fmi3Float64 *f) {
-    (void)i; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
-    return fmi3Error;
-}
-fmi3Status fmi3EnterContinuousTimeMode(fmi3Instance i) { (void)i; return fmi3Error; }
-fmi3Status fmi3CompletedIntegratorStep(fmi3Instance i, fmi3Boolean a, fmi3Boolean *b,
-                                       fmi3Boolean *c) {
-    (void)i; (void)a; (void)b; (void)c;
-    return fmi3Error;
-}
-fmi3Status fmi3SetTime(fmi3Instance i, fmi3Float64 t) { (void)i; (void)t; return fmi3Error; }
-fmi3Status fmi3SetContinuousStates(fmi3Instance i, const fmi3Float64 x[], size_t n) {
-    (void)i; (void)x; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3GetContinuousStateDerivatives(fmi3Instance i, fmi3Float64 x[], size_t n) {
-    (void)i; (void)x; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3GetEventIndicators(fmi3Instance i, fmi3Float64 x[], size_t n) {
-    (void)i; (void)x; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3GetContinuousStates(fmi3Instance i, fmi3Float64 x[], size_t n) {
-    (void)i; (void)x; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3GetNominalsOfContinuousStates(fmi3Instance i, fmi3Float64 x[], size_t n) {
-    (void)i; (void)x; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3GetNumberOfEventIndicators(fmi3Instance i, size_t *n) {
-    (void)i; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3GetNumberOfContinuousStates(fmi3Instance i, size_t *n) {
-    (void)i; (void)n;
-    return fmi3Error;
-}
-fmi3Status fmi3GetOutputDerivatives(fmi3Instance i, const fmi3ValueReference vr[], size_t n,
-                                    const fmi3Int32 o[], fmi3Float64 v[], size_t nv) {
-    (void)i; (void)vr; (void)n; (void)o; (void)v; (void)nv;
-    return fmi3Error;
-}
-fmi3Status fmi3ActivateModelPartition(fmi3Instance i, fmi3ValueReference c, fmi3Float64 t) {
-    (void)i; (void)c; (void)t;
-    return fmi3Error;
-}
+H_REFUSE(fmi3GetDirectionalDerivative, fmi3Instance i, const fmi3ValueReference u[], size_t nu,
+         const fmi3ValueReference k[], size_t nk, const fmi3Float64 seed[], size_t ns, fmi3Float64
+         s[], size_t n)
+H_REFUSE(fmi3GetAdjointDerivative, fmi3Instance i, const fmi3ValueReference u[], size_t nu, const
+         fmi3ValueReference k[], size_t nk, const fmi3Float64 seed[], size_t ns, fmi3Float64 s[],
+         size_t n)
+H_REFUSE(fmi3EnterConfigurationMode, fmi3Instance i)
+H_REFUSE(fmi3ExitConfigurationMode, fmi3Instance i)
+H_REFUSE(fmi3GetIntervalDecimal, fmi3Instance i, const fmi3ValueReference vr[], size_t n,
+         fmi3Float64 v[], fmi3IntervalQualifier q[])
+H_REFUSE(fmi3GetIntervalFraction, fmi3Instance i, const fmi3ValueReference vr[], size_t n,
+         fmi3UInt64 c[], fmi3UInt64 r[], fmi3IntervalQualifier q[])
+H_REFUSE(fmi3GetShiftDecimal, fmi3Instance i, const fmi3ValueReference vr[], size_t n, fmi3Float64
+         v[])
+H_REFUSE(fmi3GetShiftFraction, fmi3Instance i, const fmi3ValueReference vr[], size_t n, fmi3UInt64
+         c[], fmi3UInt64 r[])
+H_REFUSE(fmi3SetIntervalDecimal, fmi3Instance i, const fmi3ValueReference vr[], size_t n, const
+         fmi3Float64 v[])
+H_REFUSE(fmi3SetIntervalFraction, fmi3Instance i, const fmi3ValueReference vr[], size_t n, const
+         fmi3UInt64 c[], const fmi3UInt64 r[])
+H_REFUSE(fmi3SetShiftDecimal, fmi3Instance i, const fmi3ValueReference vr[], size_t n, const
+         fmi3Float64 v[])
+H_REFUSE(fmi3SetShiftFraction, fmi3Instance i, const fmi3ValueReference vr[], size_t n, const
+         fmi3UInt64 c[], const fmi3UInt64 r[])
+H_REFUSE(fmi3EvaluateDiscreteStates, fmi3Instance i)
+H_REFUSE(fmi3UpdateDiscreteStates, fmi3Instance i, fmi3Boolean *a, fmi3Boolean *b, fmi3Boolean *c,
+         fmi3Boolean *d, fmi3Boolean *e, fmi3Float64 *f)
+H_REFUSE(fmi3EnterContinuousTimeMode, fmi3Instance i)
+H_REFUSE(fmi3CompletedIntegratorStep, fmi3Instance i, fmi3Boolean a, fmi3Boolean *b, fmi3Boolean *c)
+H_REFUSE(fmi3SetTime, fmi3Instance i, fmi3Float64 t)
+H_REFUSE(fmi3SetContinuousStates, fmi3Instance i, const fmi3Float64 x[], size_t n)
+H_REFUSE(fmi3GetContinuousStateDerivatives, fmi3Instance i, fmi3Float64 x[], size_t n)
+H_REFUSE(fmi3GetEventIndicators, fmi3Instance i, fmi3Float64 x[], size_t n)
+H_REFUSE(fmi3GetContinuousStates, fmi3Instance i, fmi3Float64 x[], size_t n)
+H_REFUSE(fmi3GetNominalsOfContinuousStates, fmi3Instance i, fmi3Float64 x[], size_t n)
+H_REFUSE(fmi3GetNumberOfEventIndicators, fmi3Instance i, size_t *n)
+H_REFUSE(fmi3GetNumberOfContinuousStates, fmi3Instance i, size_t *n)
+H_REFUSE(fmi3GetOutputDerivatives, fmi3Instance i, const fmi3ValueReference vr[], size_t n, const
+         fmi3Int32 o[], fmi3Float64 v[], size_t nv)
+H_REFUSE(fmi3ActivateModelPartition, fmi3Instance i, fmi3ValueReference c, fmi3Float64 t)

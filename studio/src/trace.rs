@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use hilspy_chart::{parse_event, Chart, Item};
+use hilspy_chart::{is_region, parse_event, region_name, Causality, Chart, Item, NEVER, RX_AGE};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -17,7 +17,7 @@ pub struct Variable {
     pub name: String,
     #[serde(rename = "type")]
     pub kind: String,
-    pub causality: String,
+    pub causality: Causality,
     pub fixed: bool,
     pub unit: String,
     pub items: Vec<Item>,
@@ -29,7 +29,7 @@ impl Variable {
     }
 
     pub fn is_state(&self) -> bool {
-        self.causality == "output" && (self.name == "state" || self.name.starts_with("state."))
+        self.causality == Causality::Output && is_region(&self.name)
     }
 }
 
@@ -83,10 +83,20 @@ fn trim<T>(v: &mut Vec<T>, keep: usize) {
     }
 }
 
-/// The last point at or before `t`.
-fn at<T>(series: &[(f64, T)], t: f64) -> Option<&(f64, T)> {
-    let after = series.partition_point(|p| p.0 <= t + 1e-9);
-    after.checked_sub(1).map(|i| &series[i])
+/// The place of the last point at or before `t`.
+fn index_at<T>(series: &[(f64, T)], t: f64) -> Option<usize> {
+    series.partition_point(|p| p.0 <= t + 1e-9).checked_sub(1)
+}
+
+impl Frames {
+    /// The time and fields of the message last sent at `t`, and the time
+    /// since the one before.
+    pub fn at(&self, t: f64) -> Option<(f64, &Map<String, Value>, Option<f64>)> {
+        let i = index_at(&self.sent, t)?;
+        let (sent, fields) = &self.sent[i];
+        let period = i.checked_sub(1).map(|p| sent - self.sent[p].0);
+        Some((*sent, fields, period))
+    }
 }
 
 fn text(fields: &mut Map<String, Value>, name: &str) -> String {
@@ -193,7 +203,8 @@ impl Trace {
 
     /// A variable's value at `t`.
     pub fn value(&self, ecu: &str, variable: &str, t: f64) -> Option<&Value> {
-        at(self.ecus.get(ecu)?.values.get(variable)?, t).map(|p| &p.1)
+        let series = self.series(ecu, variable);
+        index_at(series, t).map(|i| &series[i].1)
     }
 
     pub fn series(&self, ecu: &str, variable: &str) -> &[(f64, Value)] {
@@ -242,8 +253,10 @@ impl Trace {
         let now = if parallel {
             None
         } else {
-            let variable = parent.map_or("state".into(), |p| format!("state.{p}"));
-            match self.value(ecu, &variable, t).and_then(Value::as_str) {
+            match self
+                .value(ecu, &region_name(parent), t)
+                .and_then(Value::as_str)
+            {
                 Some(s) => Some(s.to_owned()),
                 None => return,
             }
@@ -270,22 +283,6 @@ impl Trace {
             .collect()
     }
 
-    /// The fields of a message as last sent at `t`, and the time since the
-    /// one before.
-    pub fn frame<'a>(
-        &self,
-        frames: &'a Frames,
-        t: f64,
-    ) -> Option<(f64, &'a Map<String, Value>, Option<f64>)> {
-        let i = frames
-            .sent
-            .partition_point(|p| p.0 <= t + 1e-9)
-            .checked_sub(1)?;
-        let (sent, fields) = &frames.sent[i];
-        let period = i.checked_sub(1).map(|p| sent - frames.sent[p].0);
-        Some((*sent, fields, period))
-    }
-
     /// What held a variable between `from` and `to`: value, start and end.
     pub fn spans(&self, ecu: &str, variable: &str, from: f64, to: f64) -> Vec<(String, f64, f64)> {
         let series = self.series(ecu, variable);
@@ -296,26 +293,28 @@ impl Trace {
                 break;
             }
             let end = series.get(i + 1).map_or(to, |n| n.0.min(to));
-            out.push((show(v), t.max(from), end));
+            out.push((show(variable, v), t.max(from), end));
         }
         out
     }
 }
 
-/// A value as the page shows it.
-pub fn show(v: &Value) -> String {
+/// Whether it is the `rx_age` of a message that has not come yet.
+pub fn is_never(variable: &str, v: &Value) -> bool {
+    variable.ends_with(RX_AGE) && v.as_f64().is_some_and(|x| x >= NEVER)
+}
+
+/// The value of a variable as the page shows it.
+pub fn show(variable: &str, v: &Value) -> String {
     match v {
+        v if is_never(variable, v) => "never".into(),
         Value::Null => "–".into(),
         Value::String(s) => s.clone(),
         Value::Number(n) => {
-            let x = n.as_f64().unwrap_or(f64::NAN);
-            if n.is_i64() && x.abs() < 1e9 {
+            if n.is_i64() || n.is_u64() {
                 n.to_string()
-            } else if x >= 1e9 {
-                // `rx_age` before the first reception.
-                "never".into()
             } else {
-                let s = format!("{x:.3}");
+                let s = format!("{:.3}", n.as_f64().unwrap_or(f64::NAN));
                 s.trim_end_matches('0').trim_end_matches('.').to_owned()
             }
         }
@@ -408,9 +407,9 @@ mod tests {
         let f = &t.frames[&("c".into(), "M".into())];
         assert_eq!((f.sender.as_str(), f.count), ("A", 2));
         assert_eq!(f.receivers, ["B"]);
-        let (sent, fields, period) = t.frame(f, 4.5).unwrap();
+        let (sent, fields, period) = f.at(4.5).unwrap();
         assert_eq!((sent, &fields["s"], period), (4.0, &json!(3), Some(2.0)));
-        assert!(t.frame(f, 1.5).is_none());
+        assert!(f.at(1.5).is_none());
     }
 
     #[test]
@@ -418,11 +417,12 @@ mod tests {
         for (v, s) in [
             (json!(3), "3"),
             (json!(0.1 + 0.2), "0.3"),
-            (json!(1e9), "never"),
+            (json!(1e9), "1000000000"),
             (json!("On"), "On"),
             (json!(true), "true"),
         ] {
-            assert_eq!(show(&v), s);
+            assert_eq!(show("x", &v), s);
         }
+        assert_eq!(show("M.rx_age", &json!(1e9)), "never");
     }
 }

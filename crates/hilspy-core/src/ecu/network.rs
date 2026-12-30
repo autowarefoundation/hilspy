@@ -2,8 +2,7 @@
 
 use std::path::Path;
 
-use hilspy_chart::Bus;
-use serde_json::json;
+use hilspy_chart::{Bus, Item, Message, Network, Signal};
 
 use crate::dbc::Database;
 use crate::error::{Error, Result};
@@ -34,7 +33,7 @@ pub fn parse_bus(json: &str) -> Result<Bus> {
 }
 
 /// The messages of `bus`, if its codec takes them from a DBC or FIBEX file.
-pub fn load_network(bus: &Bus, dir: &Path) -> Result<Option<Database>> {
+pub(super) fn load_network(bus: &Bus, dir: &Path) -> Result<Option<Database>> {
     let spec = CodecSpec::parse(&codec_of(bus, dir), options_of(bus))?;
     let mut options = spec.options;
     match (spec.name.as_str(), spec.argument) {
@@ -53,36 +52,39 @@ pub fn describe_network(bus: &Bus, dir: &Path) -> Result<String> {
     let Some(db) = load_network(bus, dir)? else {
         return Ok("null".into());
     };
-    let messages: Vec<_> = db
+    let messages = db
         .messages
         .iter()
-        .map(|m| {
-            let signals: Vec<_> = m
-                .signals
-                .iter()
-                .map(|s| {
-                    json!({
-                        "name": s.name,
-                        "unit": s.unit,
-                        "integer": s.kind.is_integer() && s.factor.fract() == 0.0
-                            && s.offset.fract() == 0.0,
-                        "bits": s.size,
-                        "comment": s.comment.as_deref().unwrap_or_default(),
-                        "choices": s.choices.iter()
-                            .map(|(value, name)| json!({"name": name, "value": value}))
-                            .collect::<Vec<_>>(),
-                    })
-                })
-                .collect();
-            json!({
-                "name": m.name,
-                "comment": m.comment.as_deref().unwrap_or_default(),
-                "transmitters": m.transmitters,
-                "receivers": m.receivers,
-                "cycle": m.cycle_time.map(|d| d.as_secs_f64()),
-                "signals": signals,
-            })
+        .map(|m| Message {
+            name: m.name.clone(),
+            comment: m.comment.clone().unwrap_or_default(),
+            transmitters: m.transmitters.clone(),
+            receivers: m.receivers.clone(),
+            cycle: m.cycle_time.map(|d| d.as_secs_f64()),
+            signals: m.signals.iter().map(signal).collect(),
         })
         .collect();
-    Ok(json!({ "nodes": db.ecus(), "messages": messages }).to_string())
+    let network = Network {
+        nodes: db.ecus().into_iter().map(Into::into).collect(),
+        messages,
+    };
+    serde_json::to_string(&network).map_err(|e| Error::Config(e.to_string()))
+}
+
+fn signal(s: &crate::dbc::Signal) -> Signal {
+    Signal {
+        name: s.name.clone(),
+        unit: s.unit.clone(),
+        integer: s.kind.is_integer() && s.factor.fract() == 0.0 && s.offset.fract() == 0.0,
+        bits: s.size,
+        comment: s.comment.clone().unwrap_or_default(),
+        choices: s
+            .choices
+            .iter()
+            .map(|(value, name)| Item {
+                name: name.clone(),
+                value: *value,
+            })
+            .collect(),
+    }
 }

@@ -1,6 +1,7 @@
 //! A co-simulation FMU, FMI 2.0 or 3.0, behind one interface.
 
 use std::ffi::CString;
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +14,7 @@ use fmi_rs::model_description::{self as md, FMIMajorVersion};
 use hilspy_chart::{Causality, Item, Logging};
 use tempfile::TempDir;
 
+use super::config;
 use crate::error::{Error, Result};
 use crate::value::Value;
 
@@ -201,22 +203,23 @@ pub(super) struct Fmu {
 // The logger is only called from within those calls and is `Sync`.
 unsafe impl Send for Fmu {}
 
-fn config(path: &Path, e: impl std::fmt::Display) -> Error {
-    Error::Config(format!("{}: {e}", path.display()))
-}
-
 impl Fmu {
     /// Load the FMU file `path` as an instance called `name`.
     pub fn load(path: &Path, name: &str, logging: &Logging) -> Result<Self> {
         if !path.is_file() {
-            return Err(config(path, "no such FMU"));
+            return Err(config(path.display(), "no such FMU"));
         }
         let files = tempfile::tempdir()?;
         fmi_rs::zip::extract_zip_archive(path, files.path())
-            .map_err(|e| config(path, format!("not an FMU: {e}")))?;
-        let text = std::fs::read_to_string(files.path().join("modelDescription.xml"))
-            .map_err(|e| config(path, format!("not an FMU: modelDescription.xml: {e}")))?;
-        let version = md::peek_fmi_major_version(&text).map_err(|e| config(path, e))?;
+            .map_err(|e| config(path.display(), format!("not an FMU: {e}")))?;
+        let text =
+            std::fs::read_to_string(files.path().join("modelDescription.xml")).map_err(|e| {
+                config(
+                    path.display(),
+                    format!("not an FMU: modelDescription.xml: {e}"),
+                )
+            })?;
+        let version = md::peek_fmi_major_version(&text).map_err(|e| config(path.display(), e))?;
         let log = Arc::new(Log {
             entries: Mutex::default(),
             only: match logging {
@@ -231,11 +234,11 @@ impl Fmu {
             Logging::All(on) => (*on, *on),
             Logging::Categories(c) => (!c.is_empty(), false),
         };
-        let no_cs = || config(path, "the FMU does not support co-simulation");
+        let no_cs = || config(path.display(), "the FMU does not support co-simulation");
         let (instance, variables, step) = match version {
             FMIMajorVersion::V2 => {
-                let d =
-                    md::fmi2::ModelDescription::from_string(&text).map_err(|e| config(path, e))?;
+                let d = md::fmi2::ModelDescription::from_string(&text)
+                    .map_err(|e| config(path.display(), e))?;
                 let cs = d.coSimulation.as_ref().ok_or_else(no_cs)?;
                 let fmu = FMU2::<CS>::new(
                     files.path(),
@@ -255,8 +258,8 @@ impl Fmu {
                 )
             }
             FMIMajorVersion::V3 => {
-                let d =
-                    md::fmi3::ModelDescription::from_string(&text).map_err(|e| config(path, e))?;
+                let d = md::fmi3::ModelDescription::from_string(&text)
+                    .map_err(|e| config(path.display(), e))?;
                 let cs = d.coSimulation.as_ref().ok_or_else(no_cs)?;
                 let file: PathBuf =
                     files
@@ -270,11 +273,11 @@ impl Fmu {
                         ));
                 if !file.is_file() {
                     return Err(config(
-                        path,
+                        path.display(),
                         format!("the FMU has no binary for {PLATFORM_TUPLE}"),
                     ));
                 }
-                let library = NativeLibrary::load(file).map_err(|e| config(path, e))?;
+                let library = NativeLibrary::load(file).map_err(|e| config(path.display(), e))?;
                 let fmu = FMU3::instantiateCoSimulation(
                     Box::new(library),
                     resources.is_dir().then_some(resources.as_path()),
@@ -298,7 +301,7 @@ impl Fmu {
         let instance = instance.map_err(|e| {
             let said = log.complaints();
             config(
-                path,
+                path.display(),
                 if said.is_empty() {
                     e.to_string()
                 } else {
@@ -334,21 +337,21 @@ impl Fmu {
         std::mem::take(&mut *self.log.entries.lock().unwrap())
     }
 
-    fn check2(&self, call: &str, status: fmi2Status) -> Result<()> {
+    fn check2(&self, call: impl Display, status: fmi2Status) -> Result<()> {
         if status <= fmi2Status::Warning {
             return Ok(());
         }
         Err(self.failed(call, format!("{status:?}")))
     }
 
-    fn check3(&self, call: &str, status: fmi3Status) -> Result<()> {
+    fn check3(&self, call: impl Display, status: fmi3Status) -> Result<()> {
         if status <= fmi3Status::Warning {
             return Ok(());
         }
         Err(self.failed(call, format!("{status:?}")))
     }
 
-    fn failed(&self, call: &str, status: String) -> Error {
+    fn failed(&self, call: impl Display, status: String) -> Error {
         let said = self.log.complaints();
         let colon = if said.is_empty() { "" } else { ": " };
         Error::Decode(format!(
@@ -357,21 +360,21 @@ impl Fmu {
         ))
     }
 
-    /// Set the start values and initialize at `time`.
-    pub fn initialize(&mut self, time: f64, start: &[(usize, Value)]) -> Result<()> {
+    /// Set the start values and initialize at time 0.
+    pub fn initialize(&mut self, start: &[(usize, Value)]) -> Result<()> {
         for (i, v) in start {
             self.set(*i, v)?;
         }
         match &self.instance {
             Instance::V2(f) => {
-                self.check2("setupExperiment", f.setupExperiment(None, time, None))?;
+                self.check2("setupExperiment", f.setupExperiment(None, 0.0, None))?;
                 self.check2("enterInitializationMode", f.enterInitializationMode())?;
                 self.check2("exitInitializationMode", f.exitInitializationMode())?;
             }
             Instance::V3(f) => {
                 self.check3(
                     "enterInitializationMode",
-                    f.enterInitializationMode(None, time, None),
+                    f.enterInitializationMode(None, 0.0, None),
                 )?;
                 self.check3("exitInitializationMode", f.exitInitializationMode())?;
             }
@@ -408,7 +411,6 @@ impl Fmu {
             Value::Str(s) => s.as_str(),
             _ => "",
         };
-        let call = format!("set {}", v.name);
         match &self.instance {
             Instance::V2(f) => {
                 let status = match v.kind {
@@ -417,7 +419,7 @@ impl Fmu {
                     Kind::Float32 | Kind::Float64 => f.setReal(&vr, &[float]),
                     _ => f.setInteger(&vr, &[int as i32]),
                 };
-                self.check2(&call, status)
+                self.check2(format_args!("set {}", v.name), status)
             }
             Instance::V3(f) => {
                 let status = match v.kind {
@@ -440,7 +442,7 @@ impl Fmu {
                     Kind::Boolean => f.setBoolean(&vr, &[float != 0.0]),
                     Kind::String => f.setString(&vr, &[text]),
                 };
-                self.check3(&call, status)
+                self.check3(format_args!("set {}", v.name), status)
             }
         }
     }
@@ -449,7 +451,6 @@ impl Fmu {
     pub fn get(&self, i: usize) -> Result<Value> {
         let v = &self.variables[i];
         let vr = [v.reference];
-        let call = format!("get {}", v.name);
         match &self.instance {
             Instance::V2(f) => {
                 let (status, value) = match v.kind {
@@ -471,7 +472,7 @@ impl Fmu {
                         (f.getInteger(&vr, &mut x), Value::Int(x[0].into()))
                     }
                 };
-                self.check2(&call, status)?;
+                self.check2(format_args!("get {}", v.name), status)?;
                 Ok(value)
             }
             Instance::V3(f) => {
@@ -499,7 +500,7 @@ impl Fmu {
                     Kind::Boolean => get!(getBoolean, false, Value::Bool),
                     Kind::String => get!(getString, String::new(), Value::Str),
                 };
-                self.check3(&call, status)?;
+                self.check3(format_args!("get {}", v.name), status)?;
                 Ok(value)
             }
         }

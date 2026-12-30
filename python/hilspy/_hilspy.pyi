@@ -142,6 +142,9 @@ def _open(
 def _shutdown_telemetry() -> None: ...
 
 # For hilspy.studio; `chart`, `bus` and the result are JSON.
+_CHART_ENTRY: str
+_CHART_SUFFIX: str
+
 def _build_fmu(chart: str, path: str | PathLike[str]) -> None: ...
 def _describe_network(bus: str, directory: str | PathLike[str]) -> str: ...
 

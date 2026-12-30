@@ -1,9 +1,11 @@
 //! The files of the FMI 3.0 co-simulation FMU of a chart.
 
-use std::collections::HashSet;
 use std::fmt::Write;
 
-use crate::chart::{c_variable, Causality, Chart, Checked, Children, Parent, Problem, Start, Type};
+use crate::chart::{
+    c_variable, path, region_name, Causality, Chart, Checked, Children, Parent, Problem, Start,
+    Type, NO_STATE,
+};
 
 /// Where the FMU keeps the chart, so that it can be edited again.
 pub const CHART_ENTRY: &str = "extra/io.github.autowarefoundation.hilspy/chart.json";
@@ -101,7 +103,7 @@ impl Chart {
         let mut files = vec![
             SourceFile {
                 path: "modelDescription.xml",
-                text: self.model_description(&token),
+                text: self.model_description(&checked, &token),
             },
             SourceFile {
                 path: "sources/buildDescription.xml",
@@ -135,24 +137,7 @@ impl Chart {
         Ok(files)
     }
 
-    /// The states whose active child is an output: `None`, the chart.
-    fn regions(&self) -> Vec<Parent> {
-        let parents: HashSet<&str> = self
-            .states
-            .iter()
-            .filter_map(|s| s.parent.as_deref())
-            .collect();
-        let top = (!self.parallel).then_some(None);
-        let inner = self
-            .states
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.parallel && parents.contains(s.id.as_str()))
-            .map(|(i, _)| Some(i));
-        top.into_iter().chain(inner).collect()
-    }
-
-    fn model_description(&self, token: &str) -> String {
+    fn model_description(&self, checked: &Checked, token: &str) -> String {
         let mut x = String::new();
         let w = &mut x;
         let _ = write!(
@@ -170,7 +155,7 @@ impl Chart {
             self.name,
             self.step,
         );
-        let regions = self.regions();
+        let regions = checked.regions();
         let mut units: Vec<&str> = Vec::new();
         for v in &self.variables {
             if v.ty == Type::Float64 && !v.unit.is_empty() && !units.contains(&v.unit.as_str()) {
@@ -208,12 +193,9 @@ impl Chart {
             }
             for (r, region) in regions.iter().enumerate() {
                 let _ = writeln!(w, "    <EnumerationType name=\"states{r}\">");
-                item(w, "-", 0);
-                for (i, s) in self.states.iter().enumerate() {
-                    let parent = region.map(|p| self.states[p].id.as_str());
-                    if s.parent.as_deref() == parent {
-                        item(w, &s.id, i as i64 + 1);
-                    }
+                item(w, NO_STATE, 0);
+                for &i in &checked.children(*region).ids {
+                    item(w, &self.states[i].id, i as i64 + 1);
                 }
                 w.push_str("    </EnumerationType>\n");
             }
@@ -232,21 +214,15 @@ impl Chart {
         let mut outputs = Vec::new();
         for (i, v) in self.variables.iter().enumerate() {
             let vr = i + 1;
-            let (causality, variability) = match v.causality {
-                Causality::Input => ("input", "discrete"),
-                Causality::Output => ("output", "discrete"),
-                Causality::Local => ("local", "discrete"),
-                Causality::Parameter => ("parameter", "tunable"),
+            let causality = v.causality.name();
+            let variability = match v.causality {
+                Causality::Parameter => "tunable",
+                _ => "discrete",
             };
             if v.causality == Causality::Output {
                 outputs.push(vr);
             }
-            let tag = match v.ty {
-                Type::Float64 => "Float64",
-                Type::Int32 => "Int32",
-                Type::Boolean => "Boolean",
-                Type::Enumeration => "Enumeration",
-            };
+            let tag = v.ty.name();
             let _ = write!(
                 w,
                 "    <{tag}{} valueReference=\"{vr}\" causality=\"{causality}\" \
@@ -260,10 +236,8 @@ impl Chart {
             if v.ty == Type::Float64 {
                 w.push_str(&attribute("unit", &v.unit));
             }
-            if matches!(v.causality, Causality::Input | Causality::Parameter) {
-                if let Ok(s) = crate::chart::start(v) {
-                    let _ = write!(w, " start=\"{}\"", s.xml());
-                }
+            if v.causality.is_settable() {
+                let _ = write!(w, " start=\"{}\"", checked.starts[i].xml());
             } else {
                 w.push_str(" initial=\"calculated\"");
             }
@@ -277,7 +251,7 @@ impl Chart {
                 "    <Enumeration name=\"{}\" valueReference=\"{vr}\" causality=\"output\" \
                  variability=\"discrete\" description=\"The active state\" \
                  declaredType=\"states{r}\" initial=\"calculated\"/>",
-                region_name(self, *region)
+                region_name(region.map(|p| self.states[p].id.as_str()))
             );
         }
         w.push_str("  </ModelVariables>\n  <ModelStructure>\n");
@@ -291,7 +265,7 @@ impl Chart {
     }
 
     fn c_source(&self, checked: &Checked, token: &str) -> String {
-        let regions = self.regions();
+        let regions = checked.regions();
         let n = self.states.len();
         let mut c = format!(
             "/* The logic of the state chart {}. Generated by hilspy; edit the chart. */\n\
@@ -330,7 +304,7 @@ impl Chart {
                 Type::Boolean => 'b',
                 Type::Enumeration => 'e',
             };
-            let set = matches!(v.causality, Causality::Input | Causality::Parameter);
+            let set = v.causality.is_settable();
             let _ = writeln!(c, "    {{offsetof(Model, v{i}), '{tag}', {set}}},");
         }
         for r in 0..regions.len() {
@@ -376,12 +350,8 @@ impl Chart {
 
         c.push_str("\nstatic void chart_regions(Model *m) {\n    (void)m;\n");
         for (r, region) in regions.iter().enumerate() {
-            let ids = match region {
-                None => &checked.top.ids,
-                Some(p) => &checked.states[*p].children.ids,
-            };
             let _ = write!(c, "    m->region[{r}] = ");
-            for id in ids {
+            for id in &checked.children(*region).ids {
                 let _ = write!(c, "m->active[{id}] ? {} : ", id + 1);
             }
             c.push_str("0;\n");
@@ -392,22 +362,24 @@ impl Chart {
              static void chart_run(Model *m) {{\n{}    chart_regions(m);\n}}\n\n\
              #include \"fmu_runtime.c\"\n",
             enter_children(&checked.top, "    "),
-            run_children(&checked.top, checked_parallel(&checked.top), None),
+            run_children(&checked.top, None),
         );
         c
     }
 }
 
-/// `state`, or `state.X` for the children of X.
-fn region_name(chart: &Chart, region: Parent) -> String {
-    match region {
-        None => "state".into(),
-        Some(p) => format!("state.{}", chart.states[p].id),
+impl Checked {
+    fn children(&self, of: Parent) -> &Children {
+        of.map_or(&self.top, |s| &self.states[s].children)
     }
-}
 
-fn checked_parallel(children: &Children) -> bool {
-    children.initial.is_none()
+    /// The states whose active child is an output: `None`, the chart.
+    fn regions(&self) -> Vec<Parent> {
+        std::iter::once(None)
+            .chain((0..self.states.len()).map(Some))
+            .filter(|&of| !self.children(of).parallel())
+            .collect()
+    }
 }
 
 /// Enter the children entered by default, and theirs.
@@ -424,14 +396,18 @@ fn enter_children(children: &Children, pad: &str) -> String {
 /// Run the active children. A child returns 0, or 1 + the depth of the
 /// state inside which a transition was taken; at a `depth` below that, this
 /// state has been left and nothing more of it may run.
-fn run_children(children: &Children, parallel: bool, depth: Option<usize>) -> String {
+fn run_children(children: &Children, depth: Option<usize>) -> String {
     let mut out = String::new();
     for (k, i) in children.ids.iter().enumerate() {
         let run = match depth {
             None => format!("(void)run_{i}(m);"),
             Some(d) => format!("{{ int r = run_{i}(m); if (r && r <= {d}) return r; }}"),
         };
-        let or = if k > 0 && !parallel { "else " } else { "" };
+        let or = if k > 0 && !children.parallel() {
+            "else "
+        } else {
+            ""
+        };
         let _ = writeln!(out, "    {or}if (m->active[{i}]) {run}");
     }
     out
@@ -445,10 +421,7 @@ struct Gen<'a> {
 impl Gen<'_> {
     /// `s` and what contains it, outermost first.
     fn path(&self, s: usize) -> Vec<usize> {
-        let mut path = vec![s];
-        while let Some(p) = self.checked.states[path[path.len() - 1]].parent {
-            path.push(p);
-        }
+        let mut path = path(s, |s| self.checked.states[s].parent);
         path.reverse();
         path
     }
@@ -479,7 +452,7 @@ impl Gen<'_> {
             c,
             "    {}\n{}    return 0;\n}}\n",
             s.during,
-            run_children(&s.children, s.parallel, Some(depth))
+            run_children(&s.children, Some(depth))
         );
         c
     }
@@ -497,7 +470,7 @@ impl Gen<'_> {
         for &child in &s.children.ids {
             if child == *next {
                 c.push_str(&self.enter_path(rest));
-            } else if s.parallel {
+            } else if s.children.parallel() {
                 let _ = writeln!(c, "        enter_{child}(m);\n        inside_{child}(m);");
             }
         }

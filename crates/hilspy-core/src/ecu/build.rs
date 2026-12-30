@@ -1,20 +1,15 @@
 //! Build the FMU of a state chart: its sources, compiled for this machine
-//! with the C compiler installed on it.
+//! with the C compiler installed on it, or one the program brings.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use fmi_rs::fmi3::native::PLATFORM_TUPLE;
 use hilspy_chart::Chart;
 
 use crate::error::{Error, Result};
-
-/// Read a `*.chart.json`.
-pub fn read_chart(path: &Path) -> Result<Chart> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| Error::Config(format!("cannot read {}: {e}", path.display())))?;
-    Chart::parse(&text).map_err(|e| Error::Config(format!("{}: {e}", path.display())))
-}
 
 /// Parse the text of a `*.chart.json`.
 pub fn parse_chart(text: &str) -> Result<Chart> {
@@ -70,21 +65,43 @@ pub fn build_fmu(chart: &Chart, fmu: &Path) -> Result<()> {
     file.persist(fmu).map_err(|e| Error::Io(e.error))
 }
 
-/// The C compiler: `$CC` (with its arguments), or the first one installed.
-fn compiler() -> Result<(PathBuf, Vec<String>)> {
-    if let Ok(cc) = std::env::var("CC") {
-        let mut words = cc.split_whitespace().map(str::to_owned);
-        if let Some(program) = words.next() {
-            return Ok((program.into(), words.collect()));
-        }
+/// A command: a program and its first arguments.
+type Compiler = (PathBuf, Vec<String>);
+type Find = Box<dyn Fn() -> Option<Compiler> + Send + Sync>;
+
+static FALLBACK: OnceLock<Find> = OnceLock::new();
+
+/// Where to look for a C compiler (gcc's arguments) when the machine has
+/// none. The first call counts.
+pub fn set_fallback_compiler(find: impl Fn() -> Option<Compiler> + Send + Sync + 'static) {
+    let _ = FALLBACK.set(Box::new(find));
+}
+
+/// The C compiler: `$CC` (with its arguments), the first one installed, or
+/// the fallback.
+fn compiler() -> Result<Compiler> {
+    find_compiler(
+        &std::env::var("CC").unwrap_or_default(),
+        &std::env::var_os("PATH").unwrap_or_default(),
+        || FALLBACK.get()?(),
+    )
+}
+
+pub(super) fn find_compiler(
+    cc: &str,
+    path: &OsStr,
+    fallback: impl FnOnce() -> Option<Compiler>,
+) -> Result<Compiler> {
+    let mut words = cc.split_whitespace().map(str::to_owned);
+    if let Some(program) = words.next() {
+        return Ok((program.into(), words.collect()));
     }
     let names: &[&str] = if cfg!(windows) {
         &["cl", "clang", "gcc"]
     } else {
         &["cc", "gcc", "clang"]
     };
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
+    std::env::split_paths(path)
         .flat_map(|dir| {
             names
                 .iter()
@@ -92,10 +109,11 @@ fn compiler() -> Result<(PathBuf, Vec<String>)> {
         })
         .find(|p| p.is_file())
         .map(|p| (p, Vec::new()))
+        .or_else(fallback)
         .ok_or_else(|| {
             Error::Config(format!(
-                "building an FMU from a state chart needs a C compiler ({}, or $CC): \
-                 install one, or build the FMU on a machine that has one",
+                "building an FMU from a state chart needs a C compiler: \
+                 pip install \"hilspy[ecu]\" brings one, or install {} or set $CC",
                 names.join(", ")
             ))
         })

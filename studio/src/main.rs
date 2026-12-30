@@ -10,7 +10,7 @@ mod store;
 mod trace;
 mod watch;
 
-use hilspy_chart::{Chart, Ecu, State};
+use hilspy_chart::{Chart, Ecu, State, CHART_SUFFIX};
 use leptos::ev;
 use leptos::prelude::*;
 use serde_json::json;
@@ -200,23 +200,17 @@ fn Header() -> impl IntoView {
 /// The states an ECU is in now.
 fn state_now(store: Store, ecu: &str) -> Option<String> {
     let now = store.now();
-    let model = store.model_of(ecu)?;
-    store.charts.with(|c| {
-        let chart = c.get(&model)?;
-        Some(store.with_trace(|t| t.innermost(ecu, chart, now)))
-    })
+    store.with_chart_of(ecu, |c| store.with_trace(|t| t.innermost(ecu, c, now)))
 }
 
 fn add_ecu(store: Store) {
-    let mut added = String::new();
-    let (name, model) = {
-        let (system, charts) = (store.system.get_untracked(), store.charts.get_untracked());
-        let name = fresh("ECU", |n| system.ecus.contains_key(n));
-        let model = fresh(&name.to_lowercase(), |m| {
-            charts.contains_key(&format!("{m}.chart.json"))
-        });
-        (name, format!("{model}.chart.json"))
-    };
+    let name = store
+        .system
+        .with_untracked(|s| fresh("ECU", |n| s.ecus.contains_key(n)));
+    let file = |m: &str| format!("{m}{CHART_SUFFIX}");
+    let model = store
+        .charts
+        .with_untracked(|c| file(&fresh(&name.to_lowercase(), |m| c.contains_key(&file(m)))));
     store.edit_system("", |s| {
         let buses = match s.buses.len() {
             0 | 1 => Vec::new(),
@@ -230,13 +224,12 @@ fn add_ecu(store: Store) {
                 ..Ecu::default()
             },
         );
-        added.clone_from(&name);
     });
     store.charts.update(|c| {
         c.insert(
             model,
             Chart {
-                name: added.clone(),
+                name: name.clone(),
                 step: 0.01,
                 initial: Some("Off".into()),
                 states: vec![State {
@@ -251,7 +244,7 @@ fn add_ecu(store: Store) {
             },
         );
     });
-    store.select_ecu(Some(added));
+    store.select_ecu(Some(name));
 }
 
 /// Give an ECU another name.
@@ -276,11 +269,7 @@ fn rename_ecu(store: Store, old: &str) {
 #[component]
 fn Ecus() -> impl IntoView {
     let store = store::store();
-    let names = Memo::new(move |_| {
-        store
-            .system
-            .with(|s| s.ecus.keys().cloned().collect::<Vec<_>>())
-    });
+    let names = store.ecu_names();
     view! {
         <nav class="ecus" aria-label="ECUs">
             <button class:on=move || store.ecu.with(Option::is_none)
@@ -313,26 +302,18 @@ fn Ecus() -> impl IntoView {
 #[component]
 fn Overview() -> impl IntoView {
     let store = store::store();
-    let names = Memo::new(move |_| {
-        store
-            .system
-            .with(|s| s.ecus.keys().cloned().collect::<Vec<_>>())
-    });
+    let names = store.ecu_names();
     view! {
         <div class="overview">
             <For each=move || names.get() key=Clone::clone children=move |name| {
-                let (open, model) = (name.clone(), name.clone());
+                let open = name.clone();
                 view! {
                     <article>
                         <h2><button on:click=move |_| store.select_ecu(Some(open.clone()))>
                             {name.clone()}
                         </button></h2>
                         <MiniChart ecu=name.clone()/>
-                        <Show when={
-                            let model = model.clone();
-                            move || !store.model_of(&model)
-                                .is_some_and(|m| store.charts.with(|c| c.contains_key(&m)))
-                        }>
+                        <Show when=move || !store.has_chart(&name)>
                             <p class="hint">"An FMU without a chart: see its signals"</p>
                         </Show>
                     </article>
@@ -350,11 +331,7 @@ fn Overview() -> impl IntoView {
 fn Chosen(ecu: String) -> impl IntoView {
     let store = store::store();
     let name = ecu.clone();
-    let has_chart = Memo::new(move |_| {
-        store
-            .model_of(&name)
-            .is_some_and(|m| store.charts.with(|c| c.contains_key(&m)))
-    });
+    let has_chart = Memo::new(move |_| store.has_chart(&name));
     view! {
         <Show when=move || has_chart.get() fallback=|| view! {
             <p class="hint">"This FMU holds no chart to show. Its variables are under Signals."</p>

@@ -11,7 +11,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::store::{store, Panel, Selection, Store};
-use crate::trace::{show, Trace};
+use crate::trace::{is_never, show, Trace};
+use hilspy_chart::{Causality, NO_STATE};
 
 #[component]
 pub fn Watch() -> impl IntoView {
@@ -160,6 +161,7 @@ fn tick_step(span: f64) -> f64 {
         .unwrap_or(raw)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Scale {
     from: f64,
     to: f64,
@@ -180,13 +182,13 @@ fn draw_lane(trace: &Trace, row: &Row, y: f64, s: &Scale) -> impl IntoView {
     trace
         .spans(&row.ecu, &row.variable, s.from, s.to.min(trace.end))
         .into_iter()
-        .filter(|(state, ..)| state != "-")
+        .filter(|(state, ..)| state != NO_STATE)
         .map(|(state, from, to)| {
             let (x, end) = (s.x(from), s.x(to));
             // A gap to the next one, unless that would hide it.
             let w = (end - x - 2.0).max(1.0);
             let place = row.states.iter().position(|n| *n == state).unwrap_or(0);
-            // The first item is "-"; after eight, all alike.
+            // The first item is NO_STATE; after eight, all alike.
             let class = format!("span c{}", if place > 8 { 0 } else { place });
             let fits = state.chars().count() as f64 * 6.6 + 8.0 < w;
             view! {
@@ -204,6 +206,12 @@ fn draw_lane(trace: &Trace, row: &Row, y: f64, s: &Scale) -> impl IntoView {
         .collect_view()
 }
 
+/// A vertical line at a time.
+fn mark(s: &Scale, t: f64, height: f64, class: &'static str) -> impl IntoView + use<> {
+    let x = s.x(t);
+    view! { <line class=class x1=x x2=x y1="0" y2=height/> }
+}
+
 /// A number over time, held between its changes.
 fn draw_plot(trace: &Trace, row: &Row, y: f64, s: &Scale) -> impl IntoView {
     let series = trace.series(&row.ecu, &row.variable);
@@ -211,9 +219,8 @@ fn draw_plot(trace: &Trace, row: &Row, y: f64, s: &Scale) -> impl IntoView {
     let last = series.partition_point(|p| p.0 <= s.to);
     let points: Vec<(f64, f64)> = series[first.min(last)..last]
         .iter()
+        .filter(|(_, v)| !is_never(&row.variable, v))
         .filter_map(|(t, v)| Some((t.max(s.from), number(v)?)))
-        // `rx_age` before the first reception is no time.
-        .filter(|(_, v)| *v < 1e9)
         .collect();
     let (mut low, mut high) = points.iter().fold((f64::MAX, f64::MIN), |(l, h), (_, v)| {
         (l.min(*v), h.max(*v))
@@ -264,9 +271,9 @@ fn draw_plot(trace: &Trace, row: &Row, y: f64, s: &Scale) -> impl IntoView {
             <line class="grid" x1="0" x2=s.width y1=bottom y2=bottom/>
             <path d=path/>
             {(!points.is_empty()).then(|| view! {
-                <text class="scale" x="4" y=top + 6.0>{show(&Value::from(shown_high))}</text>
+                <text class="scale" x="4" y=top + 6.0>{show(&row.variable, &Value::from(shown_high))}</text>
                 {(shown_high - shown_low > 1e-9).then(|| view! {
-                    <text class="scale" x="4" y=bottom - 2.0>{show(&Value::from(shown_low))}</text>
+                    <text class="scale" x="4" y=bottom - 2.0>{show(&row.variable, &Value::from(shown_low))}</text>
                 })}
             })}
         </g>
@@ -289,12 +296,24 @@ fn Timeline() -> impl IntoView {
             end.set(None);
         }
     });
-    let width = move || {
-        area.get_untracked()
-            .map_or(800.0, |a| f64::from(a.client_width()))
-            .max(100.0)
+    let width = RwSignal::new(800.0);
+    let measure = move || {
+        if let Some(a) = area.get_untracked() {
+            let now = f64::from(a.client_width()).max(100.0);
+            if now != width.get_untracked() {
+                width.set(now);
+            }
+        }
     };
-    let scale = move || {
+    // Once it is on the page and has a size.
+    Effect::new(move |_| {
+        if area.get().is_some() {
+            request_animation_frame(measure);
+        }
+    });
+    let resized = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || resized.remove());
+    let scale = Memo::new(move |_| {
         let (first, last) = store.with_trace(|t| (t.start.unwrap_or(0.0), t.end));
         let to = end.get().unwrap_or(last);
         let (from, to) = match span.get() {
@@ -307,9 +326,9 @@ fn Timeline() -> impl IntoView {
         Scale {
             from,
             to: to.max(from + 0.1),
-            width: width(),
+            width: width.get(),
         }
-    };
+    });
     let plotted = Memo::new(move |_| {
         chosen.get().unwrap_or_else(|| {
             // The first number each ECU gives out.
@@ -320,7 +339,7 @@ fn Timeline() -> impl IntoView {
                         let v = e
                             .variables
                             .iter()
-                            .find(|v| v.causality == "output" && v.is_float())?;
+                            .find(|v| v.causality == Causality::Output && v.is_float())?;
                         Some((ecu.clone(), v.name.clone()))
                     })
                     .take(3)
@@ -351,22 +370,23 @@ fn Timeline() -> impl IntoView {
         }
         chosen.set(Some(now));
     };
+    let height = move || all_rows.with(|r| r.iter().map(Row::height).sum::<f64>());
     let time_at = move |e: &web_sys::PointerEvent| {
         let r = area.get_untracked()?.get_bounding_client_rect();
-        let s = untrack(scale);
+        let s = scale.get_untracked();
         let x = (f64::from(e.client_x()) - r.left()).clamp(0.0, s.width);
         Some(s.t(x).min(store.with_trace(|t| t.end)))
     };
     let look = move |e: web_sys::PointerEvent| {
         if let Some(t) = untrack(|| time_at(&e)) {
             if end.get_untracked().is_none() {
-                end.set(Some(untrack(scale).to));
+                end.set(Some(scale.get_untracked().to));
             }
             store.cursor.set(Some(t));
         }
     };
     let shift = move |by: f64| {
-        let s = untrack(scale);
+        let s = scale.get_untracked();
         let (first, last) = untrack(|| store.with_trace(|t| (t.start.unwrap_or(0.0), t.end)));
         let span = s.to - s.from;
         let to = (s.to + by * span).clamp((first + span).min(last), last.max(first + span));
@@ -414,7 +434,9 @@ fn Timeline() -> impl IntoView {
                     {move || {
                         let t = hover.get().unwrap_or_else(|| store.now());
                         all_rows.get().into_iter().map(|r| {
-                            let v = store.with_trace(|x| x.value(&r.ecu, &r.variable, t).map(show));
+                            let v = store.with_trace(|x| {
+                                x.value(&r.ecu, &r.variable, t).map(|v| show(&r.variable, v))
+                            });
                             view! {
                                 <div style:height=format!("{}px", r.height()) title=r.label()>
                                     <span>{r.label()}</span>
@@ -431,9 +453,9 @@ fn Timeline() -> impl IntoView {
                     on:pointerdown=look
                 >
                     {move || {
-                        let s = scale();
+                        let s = scale.get();
                         let rows = all_rows.get();
-                        let height: f64 = rows.iter().map(Row::height).sum();
+                        let height = height();
                         let step = tick_step(s.to - s.from);
                         let ticks: Vec<f64> = ((s.from / step).ceil() as i64..)
                             .map(|i| i as f64 * step)
@@ -452,24 +474,21 @@ fn Timeline() -> impl IntoView {
                                 }
                             }).collect_view()
                         });
-                        let mark = |t: f64, class: &'static str| {
-                            let x = s.x(t);
-                            view! { <line class=class x1=x x2=x y1="0" y2=height/> }
-                        };
                         view! {
                             <svg width=s.width height=height + AXIS>
                                 {ticks.into_iter().map(|t| view! {
-                                    {mark(t, "grid")}
+                                    {mark(&s, t, height, "grid")}
                                     <text class="tick" x=s.x(t) y=height + 14.0>
                                         {format!("{t:.digits$} s")}
                                     </text>
                                 }).collect_view()}
                                 {drawn}
-                                {store.cursor.get()
+                                // On their own: the pointer moves more often than the rest.
+                                {move || store.cursor.get()
                                     .filter(|t| *t >= s.from && *t <= s.to)
-                                    .map(|t| mark(t, "cursor"))}
-                                {hover.get().map(|t| view! {
-                                    {mark(t, "hover")}
+                                    .map(|t| mark(&s, t, height, "cursor"))}
+                                {move || hover.get().map(|t| view! {
+                                    {mark(&s, t, height, "hover")}
                                     <text class="hover-time" x=(s.x(t) + 5.0).min(s.width - 52.0)
                                         y=height + 14.0>{format!("{t:.3} s")}</text>
                                 })}
@@ -510,7 +529,7 @@ fn Log() -> impl IntoView {
             </select>
         }
     };
-    let entries = move || {
+    let entries = Memo::new(move |_| {
         let (ecu, category) = (ecu.get(), category.get());
         let search = search.get().to_lowercase();
         store.with_trace(|t| {
@@ -522,7 +541,7 @@ fn Log() -> impl IntoView {
             let count = matching.clone().count();
             (count, matching.take(SHOWN).cloned().collect::<Vec<_>>())
         })
-    };
+    });
     let go = move |t: f64, name: String, message: String| {
         store.cursor.set(Some(t));
         store.go_to_transition(&name, &message);
@@ -535,7 +554,7 @@ fn Log() -> impl IntoView {
             <input type="search" placeholder="Filter messages" aria-label="Filter messages"
                 on:input:target=move |e| search.set(e.target().value())/>
             <span class="hint">
-                {move || match entries().0 {
+                {move || match entries.with(|e| e.0) {
                     n if n > SHOWN => format!("the last {SHOWN} of {n}"),
                     0 => "State transitions and what else the FMUs log (FMI logMessage) appear here".into(),
                     n => format!("{n}"),
@@ -545,7 +564,7 @@ fn Log() -> impl IntoView {
         <table class="log">
             <thead><tr><th>"Time"</th><th>"ECU"</th><th>"Category"</th><th>"Message"</th></tr></thead>
             <tbody>
-                {move || entries().1.into_iter().map(|e| {
+                {move || entries.get().1.into_iter().map(|e| {
                     let event = hilspy_chart::parse_event(&e.message);
                     let (name, text) = (e.ecu.clone(), e.message.clone());
                     let shown = match &event {
@@ -580,7 +599,7 @@ fn Messages() -> impl IntoView {
             t.frames
                 .iter()
                 .filter_map(|((bus, name), f)| {
-                    let (sent, fields, period) = t.frame(f, now)?;
+                    let (sent, fields, period) = f.at(now)?;
                     Some((
                         bus.clone(),
                         name.clone(),
@@ -625,7 +644,7 @@ fn Messages() -> impl IntoView {
                 {move || list().into_iter().map(|(bus, name, from, to, count, period, age, fields)| {
                     let signals = fields.iter().map(|(k, v)| {
                         let (choice, unit) = named(&bus, &name, k, v).unwrap_or_default();
-                        let value = choice.unwrap_or_else(|| show(v));
+                        let value = choice.unwrap_or_else(|| show(k, v));
                         view! { <span class="pair">{k.clone()}" "<b>{value}</b>" "{unit}</span> }
                     }).collect_view();
                     view! {

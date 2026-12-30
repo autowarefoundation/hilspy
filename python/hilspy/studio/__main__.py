@@ -6,7 +6,7 @@ import webbrowser
 from pathlib import Path
 
 from hilspy.studio._project import Project
-from hilspy.studio._server import STATIC, make_server
+from hilspy.studio._server import STATIC, Server
 
 
 def main() -> None:
@@ -25,7 +25,7 @@ def main() -> None:
         parser.exit(1, "The page is not built. In a checkout: uv run tools/build_studio.py\n")
     if not system.exists():
         system.write_text(json.dumps({"buses": {}, "ecus": {}}, indent=2) + "\n", encoding="utf-8")
-    server = make_server(Project(system), args.port)
+    server = Server(Project(system), args.port)
     url = f"http://localhost:{server.server_port}/"
     print(f"{system}: {url} (Ctrl+C to stop)")
     if not args.no_browser:
