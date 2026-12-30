@@ -622,6 +622,10 @@ fn in_ranges(ranges: &[(u64, u64)], v: u64) -> bool {
     ranges.iter().any(|&(lo, hi)| lo <= v && v <= hi)
 }
 
+/// The pseudo-message in which Vector tools keep the signals assigned to no
+/// message. It has no bytes and is never on the bus.
+const UNASSIGNED_SIGNALS: &str = "VECTOR__INDEPENDENT_SIG_MSG";
+
 /// A parsed DBC file.
 #[derive(Clone, Debug)]
 pub struct Database {
@@ -660,11 +664,14 @@ impl Database {
     }
 
     /// Convert a `can-dbc` AST, resolving value tables, comments, attributes
-    /// and multiplexing.
+    /// and multiplexing. Signals assigned to no message are left out.
     pub fn from_dbc(dbc: &Dbc) -> Result<Self> {
         let fd_formats = enum_values(dbc, "VFrameFormat");
         let mut messages = Vec::with_capacity(dbc.messages.len());
         for m in &dbc.messages {
+            if m.name == UNASSIGNED_SIGNALS {
+                continue;
+            }
             let (id, extended) = match m.id {
                 MessageId::Standard(id) => (u32::from(id), false),
                 MessageId::Extended(id) => (id, true),
