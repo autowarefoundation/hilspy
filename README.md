@@ -388,8 +388,9 @@ one of another tool (FMI 2.0 or 3.0 co-simulation), or one built from a
 **state chart** (`*.chart.json`) drawn in the bundled editor.
 
 ```sh
-python -m hilspy.studio examples/ecus/system.json   # edit, run and watch, in the browser
-uv run python examples/virtual_ecus.py              # the same three ECUs from a script
+python -m hilspy.examples.virtual_ecus              # three ECUs, from a script
+python -m hilspy.examples.embedded_ecu --copy ecus  # their files, to change them
+python -m hilspy.studio ecus/system.json            # edit, run and watch, in the browser
 ```
 
 ```json
@@ -453,11 +454,13 @@ both the same frames and inputs and reports every frame in which the code does
 something else. So bugs in embedded code are found before there is hardware,
 at the time and in the signal where they first show.
 
-`examples/ecus/firmware` is a small brake ECU in C to try it with. Five
-bugs of a kind seen in such code can be built into it:
+A small brake ECU in C to try it with is in the package. Five bugs of a kind
+seen in such code can be built into it (Linux and macOS; the extra `ecu`
+brings the C compiler along, so nothing else is needed):
 
 ```console
-$ uv run python examples/embedded_ecu.py
+$ pip install "hilspy[ecu]"
+$ python -m hilspy.examples.embedded_ecu
 bug 0 (none: the right code): 0 differences, 1200 frames compared
 bug 1 (the request's timeout is ten times too long): 2 differences, 1200 frames compared
     t=18.53 BrakeState.Pressure is 100, not 94
@@ -470,6 +473,10 @@ bug 4 (the pressure wraps around below zero): 3 differences, 1200 frames compare
 bug 5 (the status is one bit off in the frame): 5 differences, 1200 frames compared
     t=8.05 BrakeState.Status is 2, not 1
 ```
+
+`--bug 3` shows every difference of one of them, and `--copy DIR` puts the
+files into a new directory as a start for your own: the C code
+(`DIR/firmware`), the charts and the system file `DIR/sil.json`.
 
 In the system file such an ECU has a `command` instead of a `model`, and
 `compare` names its reference:
@@ -496,21 +503,26 @@ In the system file such an ECU has a `command` instead of a `model`, and
 rest as it is on the target. `hilspy_sil.h`, one C header without
 dependencies, is in the package (`python -c "import hilspy, pathlib;
 print(pathlib.Path(hilspy.__file__).parent / 'include')"`);
-`examples/ecus/firmware/hal_sil.c` shows its use:
+`firmware/hal_sil.c` of the example shows its use:
 
 | Board function | Calls |
 | --- | --- |
 | wait for the next tick, start the periodic tasks | `hils_tick()`: ends the step, waits for the next; 0 at the end |
 | the time | `hils_now_ns()` |
-| CAN | `hils_can_receive()`, `hils_can_send()` |
+| CAN, LIN, FlexRay | `hils_can_receive()`, `hils_can_send()`; `hils_lin_...`; `hils_flexray_...` |
+| UDP, TCP, serial | `hils_receive()`, `hils_send()`: bytes |
 | digital and analog inputs | `hils_input("broken", 0)`: a `start` value, changed with `ecus.send("BRAKE", {"broken": True})` |
 | a debug output | `hils_log()`: an `ecu.log` message |
 
 hilspy starts the program and holds its time, so a run is repeatable and not
 tied to real time; `step` is the length of a tick (10 ms by default). Frames
 pass between the two over a local socket, and hilspy puts them on the
-bus of the system file: `mem://`, or `can://vcan0` to have other programs take
-part (whose frames then come when they come: such a run is not repeatable).
+buses of the system file, each with any URL and codec of this library: CAN on
+`mem://` or `can://vcan0`, LIN and FlexRay on `mem://`, SOME/IP on `udp://`, a
+GNSS receiver on `serial://`, .... `mem://` is for simulated ECUs only; on the
+others real programs and devices can take part (whose frames then come when
+they come: such a run is not repeatable). An ECU with several `buses` numbers
+them in that order from 0.
 
 **Results.** `ecu.mismatch` has the `kind` (`value`, or a frame `missing` or
 `extra`), the `message` and, of a value, the `signal`, `expected` and
@@ -538,8 +550,11 @@ once per simulated second. A test passes if there is no `ecu.mismatch` and no
   that is for hardware in the loop.
 * Code that waits for the time to pass (`while (now() < t);`) must call
   `hils_tick()` in the loop, as time only moves there.
-* Any ECU can be compared, also a model with another one. Linux and macOS
-  only; CAN buses only.
+* Any ECU can be compared, also a model with another one. Messages are
+  compared on every bus whose codec names them (`dbc:`, `fibex:`, `someip:`,
+  ...). What belongs to the sender, such as the `session_id` of SOME/IP, goes
+  into `ignore` if the code counts it in another way.
+* Embedded code runs on Linux and macOS only.
 
 ### Link outages
 
@@ -907,7 +922,7 @@ Run them on `localhost` with `ansible_python_interpreter: /usr/bin/python3`
 ```sh
 uv run python examples/virtual_ecu.py                              # cyclic DBC message, in-process
 uv run python examples/virtual_ecu.py --url can://vcan0
-uv run python examples/embedded_ecu.py                             # find bugs in embedded C code
+uv run python -m hilspy.examples.embedded_ecu                      # find bugs in embedded C code
 uv run python examples/gnss_simulator.py "tcp://127.0.0.1:28784?listen"
 uv run python examples/gnss_simulator.py "file://sim.sbf?write" --seconds 5
 uv run python examples/sbf_dump.py file://sim.sbf

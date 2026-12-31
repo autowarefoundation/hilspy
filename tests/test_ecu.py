@@ -18,7 +18,7 @@ import hilspy
 from hilspy import Message
 from hilspy._hilspy import _build_fmu, _describe_network
 
-ECUS = Path(__file__).parent.parent / "examples" / "ecus"
+ECUS = Path(hilspy.__file__).parent / "examples" / "ecus"
 
 CC = next(filter(None, map(shutil.which, ("cc", "gcc", "clang"))), None)
 ZIG = importlib.util.find_spec("ziglang")
@@ -121,7 +121,7 @@ def test_transitions_are_logged_through_fmi(lamp: Path) -> None:
 @needs_compiler
 def test_ecus_talk_over_a_bus() -> None:
     clock = hilspy.Clock()
-    url = "mem://ecus"  # of examples/ecus/system.json
+    url = "mem://ecus"  # of system.json
     with (
         hilspy.open(url, f"dbc:{ECUS / 'network.dbc'}", clock=clock) as can,
         hilspy.open(f"ecu://{ECUS / 'system.json'}", "json", clock=clock) as ecus,

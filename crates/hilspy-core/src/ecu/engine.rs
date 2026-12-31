@@ -38,7 +38,7 @@ use hilspy_chart::{
     is_chart, Causality, Chart, Ecu as Config, System, NEVER, REFERENCE_SUFFIX, RX_AGE, TX_ENABLE,
 };
 
-use super::compare::{decode, Comparison, ReferenceEnd, Wire};
+use super::compare::{decode, decode_known, Comparison, ReferenceEnd, Wire};
 use super::fmu::{Fmu, Kind, Variable};
 use super::model::Model;
 use super::network::{codec_of, load_network, options_of};
@@ -998,14 +998,10 @@ impl Ecu {
                         wire.to_reference.push(packet.clone());
                     }
                     if let Model::Process(process) = &mut self.model {
-                        if let Err(e) = process.receive(i, packet) {
-                            out.error(format!("bus {bus}: {e}"));
-                            continue;
-                        }
-                        match decode(&mut *self.decoders[i].rx, packet.clone()) {
+                        process.receive(i, packet);
+                        match decode_known(&mut *self.decoders[i].rx, packet.clone()) {
                             Ok(all) => all
                                 .into_iter()
-                                .filter(|(name, _)| !name.starts_with("0x"))
                                 .for_each(|(name, f)| out.message(bus, "rx", &name, f)),
                             Err(e) => out.error(format!("bus {bus}: {e}")),
                         }

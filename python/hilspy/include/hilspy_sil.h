@@ -3,7 +3,7 @@
  * hilspy starts the program (the "command" of an ECU in system.json) and
  * holds the time: it moves only inside hils_tick(). Call these functions from
  * the board functions you replace for the computer: the time, the periodic
- * start of tasks, CAN, digital and analog inputs. The code above them stays
+ * start of tasks, the buses, digital and analog inputs. The code above them stays
  * as it is on the target.
  *
  * In one C file of the program, before any other #include:
@@ -20,6 +20,7 @@
 #ifndef HILSPY_SIL_H
 #define HILSPY_SIL_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -35,6 +36,25 @@ typedef struct {
     uint8_t data[64];
 } hils_can_frame;
 
+/* A whole LIN frame, the header with the response. */
+typedef struct {
+    uint8_t id;           /* 0..63, without the parity bits */
+    uint8_t classic;      /* the classic checksum, not the enhanced one */
+    uint8_t checksum_bad; /* received with a wrong checksum; ignored in sending */
+    uint8_t len;          /* up to 8 */
+    uint8_t data[8];
+} hils_lin_frame;
+
+enum { HILS_FLEXRAY_A = 1, HILS_FLEXRAY_B = 2, HILS_FLEXRAY_AB = 3 };
+
+typedef struct {
+    uint16_t slot;    /* 1..2047 */
+    uint8_t cycle;    /* 0..63 */
+    uint8_t channels; /* HILS_FLEXRAY_... */
+    uint8_t len;      /* even, up to 254 */
+    uint8_t data[254];
+} hils_flexray_frame;
+
 /* End the step and wait for the next one. 1: the time has moved on, run what
  * is due. 0: the simulation is over; leave with exit() or a return from
  * main(), so that a coverage tool writes its data. */
@@ -44,12 +64,26 @@ int hils_tick(void);
  * one step length after 0. */
 uint64_t hils_now_ns(void);
 
-/* The next frame the step brought on a bus (its place in the "buses" of the
- * ECU, from 0): 1, or 0 if there is none left. What is not taken stays. */
+/* The functions below take a bus by its place in the "buses" of the ECU,
+ * from 0. The kind of the frames is that of the bus.
+ *
+ * ..._receive: the next frame the step brought: 1, or 0 if there is none
+ * left. What is not taken stays.
+ * ..._send: send a frame at the end of the step: 1, or 0 if it is not a valid
+ * one. */
 int hils_can_receive(unsigned bus, hils_can_frame *frame);
-
-/* Send a frame at the end of the step: 1, or 0 if it is not a CAN frame. */
 int hils_can_send(unsigned bus, const hils_can_frame *frame);
+int hils_lin_receive(unsigned bus, hils_lin_frame *frame);
+int hils_lin_send(unsigned bus, const hils_lin_frame *frame);
+int hils_flexray_receive(unsigned bus, hils_flexray_frame *frame);
+int hils_flexray_send(unsigned bus, const hils_flexray_frame *frame);
+
+/* Bytes, for all else: a UDP datagram, what came over TCP or a serial line.
+ * hils_receive gives how many bytes it has put into the buffer, or -1 if
+ * there is nothing left. It never joins two datagrams; the rest of one that
+ * does not fit comes next, so give 65535 bytes room to get them whole. */
+long hils_receive(unsigned bus, void *buffer, size_t size);
+int hils_send(unsigned bus, const void *data, size_t len);
 
 /* An input that is not on a bus (a switch, a voltage), one of the "start"
  * values of the ECU: true is 1. `otherwise` if hilspy knows no such input. */
@@ -74,10 +108,15 @@ void hils_log(const char *format, ...);
 #include <sys/un.h>
 #include <unistd.h>
 
+/* A frame of any kind: what its header has, in the order of the protocol. */
 typedef struct {
     unsigned bus;
-    hils_can_frame frame;
-} hils__received;
+    char kind; /* the first letter of "can", "lin", "flexray", "bytes" */
+    unsigned long header[3];
+    char flags[8];
+    uint8_t *data;
+    size_t len;
+} hils__packet;
 
 typedef struct {
     char name[256];
@@ -88,7 +127,7 @@ static struct {
     FILE *in, *out;
     uint64_t now;
     int over;
-    hils__received *received;
+    hils__packet *received;
     size_t count, room;
     hils__value *inputs;
     size_t input_count;
@@ -124,30 +163,40 @@ static void hils__connect(void) {
     fputs("HELLO 1\n", hils__.out);
 }
 
+static int hils__digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
 static void hils__take_frame(const char *text) {
-    hils__received r;
-    char flags[8], hex[129] = "";
-    unsigned long id;
-    size_t i, n;
-    memset(&r, 0, sizeof r);
-    if (sscanf(text, "%u %lx %7s %128s", &r.bus, &id, flags, hex) < 3) return;
-    r.frame.id = (uint32_t)id;
-    r.frame.extended = strchr(flags, 'x') != NULL;
-    r.frame.fd = strchr(flags, 'f') != NULL;
-    r.frame.brs = strchr(flags, 'b') != NULL;
-    n = strlen(hex) / 2;
-    for (i = 0; i < n; i++) {
-        unsigned byte = 0;
-        sscanf(hex + 2 * i, "%2x", &byte);
-        r.frame.data[i] = (uint8_t)byte;
-    }
-    r.frame.len = (uint8_t)n;
+    hils__packet p;
+    char kind[8];
+    const char *hex;
+    size_t i;
+    int n = 0;
+    memset(&p, 0, sizeof p);
+    if (sscanf(text, "%u %7s%n", &p.bus, kind, &n) < 2) return;
+    text += n;
+    p.kind = kind[0];
+    n = 0;
+    if (p.kind == 'c') sscanf(text, "%lx %7s%n", &p.header[0], p.flags, &n);
+    if (p.kind == 'l') sscanf(text, "%lx %7s%n", &p.header[0], p.flags, &n);
+    if (p.kind == 'f')
+        sscanf(text, "%lu %lu %lu%n", &p.header[0], &p.header[1], &p.header[2], &n);
+    hex = text + n;
+    while (*hex == ' ') hex++;
+    while (hils__digit(hex[p.len]) >= 0) p.len++;
+    p.len /= 2;
+    p.data = (uint8_t *)hils__grow(NULL, p.len + 1);
+    for (i = 0; i < p.len; i++)
+        p.data[i] = (uint8_t)(hils__digit(hex[2 * i]) << 4 | hils__digit(hex[2 * i + 1]));
     if (hils__.count == hils__.room) {
         hils__.room = hils__.room ? 2 * hils__.room : 64;
-        hils__.received = (hils__received *)hils__grow(hils__.received,
-                                                       hils__.room * sizeof *hils__.received);
+        hils__.received = (hils__packet *)hils__grow(hils__.received,
+                                                     hils__.room * sizeof *hils__.received);
     }
-    hils__.received[hils__.count++] = r;
+    hils__.received[hils__.count++] = p;
 }
 
 static void hils__take_input(const char *text) {
@@ -165,14 +214,15 @@ static void hils__take_input(const char *text) {
 }
 
 int hils_tick(void) {
-    char line[512];
+    static char *line;
+    static size_t size;
     if (hils__.over) return 0;
     if (!hils__.in)
         hils__connect();
     else
         fputs("DONE\n", hils__.out);
     fflush(hils__.out);
-    while (fgets(line, sizeof line, hils__.in)) {
+    while (getline(&line, &size, hils__.in) > 0) {
         if (strncmp(line, "STEP ", 5) == 0) {
             hils__.now = strtoull(line + 5, NULL, 10);
             return 1;
@@ -186,30 +236,115 @@ int hils_tick(void) {
 
 uint64_t hils_now_ns(void) { return hils__.now; }
 
-int hils_can_receive(unsigned bus, hils_can_frame *frame) {
+static hils__packet *hils__next(unsigned bus, char kind) {
     size_t i;
-    for (i = 0; i < hils__.count; i++) {
-        if (hils__.received[i].bus == bus) {
-            *frame = hils__.received[i].frame;
-            hils__.count--;
-            memmove(hils__.received + i, hils__.received + i + 1,
-                    (hils__.count - i) * sizeof *hils__.received);
-            return 1;
-        }
+    for (i = 0; i < hils__.count; i++)
+        if (hils__.received[i].bus == bus && hils__.received[i].kind == kind)
+            return hils__.received + i;
+    return NULL;
+}
+
+/* Take the data of a packet and remove it. */
+static uint8_t hils__take(hils__packet *p, uint8_t *data, size_t room) {
+    size_t len = p->len < room ? p->len : room;
+    size_t after = hils__.count - (size_t)(p - hils__.received) - 1;
+    memcpy(data, p->data, len);
+    free(p->data);
+    memmove(p, p + 1, after * sizeof *p);
+    hils__.count--;
+    return (uint8_t)len;
+}
+
+static int hils__put(const uint8_t *data, size_t len) {
+    static const char digits[] = "0123456789abcdef";
+    size_t i;
+    fputc(' ', hils__.out);
+    for (i = 0; i < len; i++) {
+        fputc(digits[data[i] >> 4], hils__.out);
+        fputc(digits[data[i] & 15], hils__.out);
     }
-    return 0;
+    fputc('\n', hils__.out);
+    return 1;
+}
+
+static int hils__can_put(void) { return hils__.out && !hils__.over; }
+
+int hils_can_receive(unsigned bus, hils_can_frame *frame) {
+    hils__packet *p = hils__next(bus, 'c');
+    if (!p) return 0;
+    memset(frame, 0, sizeof *frame);
+    frame->id = (uint32_t)p->header[0];
+    frame->extended = strchr(p->flags, 'x') != NULL;
+    frame->fd = strchr(p->flags, 'f') != NULL;
+    frame->brs = strchr(p->flags, 'b') != NULL;
+    frame->len = hils__take(p, frame->data, sizeof frame->data);
+    return 1;
 }
 
 int hils_can_send(unsigned bus, const hils_can_frame *frame) {
-    size_t i;
-    if (!hils__.out || hils__.over) return 0;
-    if (frame->len > (frame->fd ? 64 : 8) || frame->id > (frame->extended ? 0x1FFFFFFFu : 0x7FFu))
+    if (!hils__can_put() || frame->len > (frame->fd ? 64 : 8) ||
+        frame->id > (frame->extended ? 0x1FFFFFFFu : 0x7FFu))
         return 0;
-    fprintf(hils__.out, "TX %u %lx -%s%s%s ", bus, (unsigned long)frame->id,
+    fprintf(hils__.out, "TX %u can %lx -%s%s%s", bus, (unsigned long)frame->id,
             frame->extended ? "x" : "", frame->fd ? "f" : "", frame->fd && frame->brs ? "b" : "");
-    for (i = 0; i < frame->len; i++) fprintf(hils__.out, "%02x", frame->data[i]);
-    fputc('\n', hils__.out);
+    return hils__put(frame->data, frame->len);
+}
+
+int hils_lin_receive(unsigned bus, hils_lin_frame *frame) {
+    hils__packet *p = hils__next(bus, 'l');
+    if (!p) return 0;
+    memset(frame, 0, sizeof *frame);
+    frame->id = (uint8_t)p->header[0];
+    frame->classic = strchr(p->flags, 'c') != NULL;
+    frame->checksum_bad = strchr(p->flags, 'b') != NULL;
+    frame->len = hils__take(p, frame->data, sizeof frame->data);
     return 1;
+}
+
+int hils_lin_send(unsigned bus, const hils_lin_frame *frame) {
+    if (!hils__can_put() || frame->len > 8 || frame->id > 63) return 0;
+    fprintf(hils__.out, "TX %u lin %x -%s", bus, (unsigned)frame->id, frame->classic ? "c" : "");
+    return hils__put(frame->data, frame->len);
+}
+
+int hils_flexray_receive(unsigned bus, hils_flexray_frame *frame) {
+    hils__packet *p = hils__next(bus, 'f');
+    if (!p) return 0;
+    memset(frame, 0, sizeof *frame);
+    frame->slot = (uint16_t)p->header[0];
+    frame->cycle = (uint8_t)p->header[1];
+    frame->channels = (uint8_t)p->header[2];
+    frame->len = hils__take(p, frame->data, sizeof frame->data);
+    return 1;
+}
+
+int hils_flexray_send(unsigned bus, const hils_flexray_frame *frame) {
+    if (!hils__can_put() || frame->slot < 1 || frame->slot > 2047 || frame->cycle > 63 ||
+        frame->channels < 1 || frame->channels > 3 || frame->len > 254 || frame->len % 2)
+        return 0;
+    fprintf(hils__.out, "TX %u flexray %u %u %u", bus, (unsigned)frame->slot,
+            (unsigned)frame->cycle, (unsigned)frame->channels);
+    return hils__put(frame->data, frame->len);
+}
+
+long hils_receive(unsigned bus, void *buffer, size_t size) {
+    hils__packet *p = hils__next(bus, 'b');
+    if (!p) return -1;
+    if (p->len > size) {
+        memcpy(buffer, p->data, size);
+        p->len -= size;
+        memmove(p->data, p->data + size, p->len);
+        return (long)size;
+    }
+    size = p->len;
+    hils__take(p, (uint8_t *)buffer, size);
+    return (long)size;
+}
+
+int hils_send(unsigned bus, const void *data, size_t len) {
+    if (!hils__can_put()) return 0;
+    fprintf(hils__.out, "TX %u bytes", bus);
+    return hils__put((const uint8_t *)data, len);
 }
 
 double hils_input(const char *name, double otherwise) {

@@ -1,21 +1,25 @@
 """Find bugs in embedded code by running it as an ECU next to its reference.
 
-    uv run python examples/embedded_ecu.py             # the right code, then five bugs
-    uv run python examples/embedded_ecu.py --bug 3     # one of them, every difference
+    python -m hilspy.examples.embedded_ecu              # the right code, then five bugs
+    python -m hilspy.examples.embedded_ecu --bug 3      # one of them, every difference
+    python -m hilspy.examples.embedded_ecu --copy DIR   # its files, to change them
 
-examples/ecus/firmware is the C code of a brake ECU. Built for this computer,
-with hal_sil.c in place of its board functions, it brakes in the simulation of
-examples/ecus/sil.json. hilspy gives the state chart brake.chart.json the same
-frames and inputs, and reports where the code sends something else.
+ecus/firmware is the C code of a brake ECU. Built for this computer, with
+hal_sil.c in place of its board functions, it brakes in the simulation of
+ecus/sil.json. hilspy gives the state chart brake.chart.json the same frames
+and inputs, and reports where the code sends something else.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import hilspy
@@ -48,20 +52,37 @@ BUGS = [
 ]
 
 
-def build(ecus: Path = ECUS, bug: int = 0) -> None:
+def compiler() -> list[str]:
+    """$CC, the C compiler installed, or the one of hilspy[ecu]."""
+    if cc := os.environ.get("CC"):
+        return shlex.split(cc)
+    if found := next(filter(None, map(shutil.which, ("cc", "gcc", "clang"))), None):
+        return [found]
+    if importlib.util.find_spec("ziglang"):
+        return [sys.executable, "-m", "ziglang", "cc"]
+    sys.exit('a C compiler is needed: pip install "hilspy[ecu]" brings one')
+
+
+def copy(directory: Path) -> Path:
+    """The files of the example, to build and change."""
+    shutil.copytree(ECUS, directory, ignore=shutil.ignore_patterns("build"))
+    return directory
+
+
+def build(ecus: Path, bug: int = 0) -> None:
     """Compile the firmware for this computer."""
     firmware = ecus / "firmware"
     (firmware / "build").mkdir(exist_ok=True)
     sources = [str(firmware / name) for name in ("main.c", "brake.c", "hal_sil.c")]
     command = [
-        *shlex.split(os.environ.get("CC", "cc")),
+        *compiler(),
         *("-std=c99", "-Wall", "-Wextra", "-g", f"-DBRAKE_BUG={bug}", "-I", str(HEADER)),
         *(*sources, "-o", str(firmware / "build" / "brake")),
     ]
     subprocess.run(command, check=True)
 
 
-def run(ecus: Path = ECUS) -> tuple[list[hilspy.Message], int]:
+def run(ecus: Path) -> tuple[list[hilspy.Message], int]:
     """Drive the scenario: the differences found, and the frames compared."""
     clock = hilspy.Clock()
     found: list[hilspy.Message] = []
@@ -91,11 +112,26 @@ def describe(m: hilspy.Message) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--bug", type=int, choices=range(len(BUGS)), help="build in only this bug")
-    bug = parser.parse_args().bug
+    parser.add_argument("--copy", type=Path, metavar="DIR", help="only copy the files and build")
+    args = parser.parse_args()
+    if os.name == "nt":
+        parser.exit(1, "Embedded code runs on Linux and macOS only.\n")
+    if args.copy:
+        if args.copy.exists():
+            parser.error(f"{args.copy} exists already")
+        build(copy(args.copy), args.bug or 0)
+        print(f"{args.copy / 'sil.json'}: the system; {args.copy / 'firmware'}: the C code")
+        return 0
+    with tempfile.TemporaryDirectory() as directory:
+        return report(copy(Path(directory) / "ecus"), args.bug)
+
+
+def report(ecus: Path, bug: int | None) -> int:
+    """Run with `bug` (all of them if None); 1 if one is not found."""
     unexpected = False
     for i in range(len(BUGS)) if bug is None else [bug]:
-        build(bug=i)
-        found, frames = run()
+        build(ecus, i)
+        found, frames = run(ecus)
         unexpected |= bool(found) != bool(i) or not frames
         print(f"bug {i} ({BUGS[i]}): {len(found)} differences, {frames} frames compared")
         for m in found if bug is not None else found[:1]:

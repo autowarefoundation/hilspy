@@ -12,13 +12,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
 
 import hilspy
 from hilspy import Message
+from hilspy.examples import embedded_ecu
 
 VCAN = os.environ.get("HILSPY_TEST_VCAN")
 pytestmark = pytest.mark.skipif(not VCAN, reason="HILSPY_TEST_VCAN is not set")
@@ -78,10 +78,7 @@ def test_periodic() -> None:
 @pytest.mark.skipif(shutil.which("cc") is None, reason="needs a C compiler")
 def test_embedded_code_on_vcan(tmp_path: Path) -> None:
     """The frames of ecu://'s embedded code are on the kernel's bus."""
-    sys.path.insert(0, str(Path(__file__).parent.parent / "examples"))
-    import embedded_ecu
-
-    ecus = Path(shutil.copytree(embedded_ecu.ECUS, tmp_path / "ecus"))
+    ecus = embedded_ecu.copy(tmp_path / "ecus")
     embedded_ecu.build(ecus)
     path = ecus / "sil.json"
     system = json.loads(path.read_text())

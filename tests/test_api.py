@@ -9,8 +9,9 @@ from hilspy import Message
 
 
 def test_public_surface_is_minimal() -> None:
-    # hilspy.studio is a program (python -m), an attribute only once imported.
-    public = sorted(n for n in dir(hilspy) if not n.startswith("_") and n != "studio")
+    # Programs (python -m), attributes only once imported.
+    programs = {"examples", "studio"}
+    public = sorted(n for n in dir(hilspy) if not n.startswith("_") and n not in programs)
     assert public == [
         "Channel",
         "Clock",

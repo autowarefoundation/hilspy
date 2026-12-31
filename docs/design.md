@@ -361,7 +361,9 @@ of its own.
   directory only the user can enter. The frames go over it as well and not
   over the bus by themselves: a step then has exactly the frames that were
   there when it began, without counting them, and any bus will do, so CI
-  needs no vcan. The protocol has a version (`HELLO 1`): change it with the
+  needs no vcan. A frame is one of CAN, LIN or FlexRay with its header, or
+  bytes (a datagram, a piece of a stream), as a `Packet` is: the program gets
+  what the transport received, undecoded, whatever the codec. The protocol has a version (`HELLO 1`): change it with the
   header.
 * **Reference** (`compare.rs`): the reference of a compared ECU is one more
   ECU of the engine, `NAME.reference`, on no bus: it is given the packets the

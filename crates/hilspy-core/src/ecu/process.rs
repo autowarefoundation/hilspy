@@ -2,9 +2,15 @@
 //! `hilspy_sil.h` (in the Python package's `include/`), one step at a time.
 //!
 //! The program connects to the Unix socket named by `$HILSPY_SIL`; both
-//! sides write lines of text. A CAN frame is `BUS ID FLAGS DATA`: the bus by
-//! its place among the ECU's, the rest in hex; the flags are `-` and of `x`
-//! (extended), `f` (FD), `b` (bit rate switch).
+//! sides write lines of text. A frame is `BUS KIND HEADER DATA`: the bus by
+//! its place among the ECU's, the data in hex. The header depends on the kind:
+//!
+//! | `KIND HEADER` | |
+//! | --- | --- |
+//! | `can ID FLAGS` | hex; `-` and of `x` (extended), `f` (FD), `b` (bit rate switch) |
+//! | `lin ID FLAGS` | hex; `-` and of `c` (classic checksum), `b` (it is bad; received only) |
+//! | `flexray SLOT CYCLE CHANNELS` | decimal; 1: A, 2: B, 3: both |
+//! | `bytes` | a datagram or a piece of a stream |
 //!
 //! | hilspy | program |
 //! | --- | --- |
@@ -25,7 +31,7 @@ use hilspy_chart::{Causality, Ecu as Config};
 
 use super::fmu::{Entry, Kind, Variable};
 use crate::error::{Error, Result};
-use crate::message::{CanHeader, Packet};
+use crate::message::{CanHeader, FlexRayChannel, LinChecksum, Packet};
 use crate::value::{from_json, Value};
 
 /// How long a step may take unless the system file says.
@@ -106,10 +112,9 @@ impl Process {
     }
 
     /// Give it a frame in the next step.
-    pub fn receive(&mut self, bus: usize, packet: &Packet) -> Result<()> {
-        let frame = frame_text(bus, packet)?;
-        self.queued.push_str(&format!("RX {frame}\n"));
-        Ok(())
+    pub fn receive(&mut self, bus: usize, packet: &Packet) {
+        self.queued
+            .push_str(&format!("RX {}\n", frame_text(bus, packet)));
     }
 
     /// Start the program.
@@ -167,42 +172,79 @@ impl Process {
     }
 }
 
-pub(super) fn frame_text(bus: usize, packet: &Packet) -> Result<String> {
-    let h = packet
-        .can
-        .ok_or_else(|| Error::InvalidPacket("embedded code takes CAN frames only".into()))?;
+const CHANNELS: [FlexRayChannel; 3] = [FlexRayChannel::A, FlexRayChannel::B, FlexRayChannel::AB];
+
+pub(super) fn frame_text(bus: usize, packet: &Packet) -> String {
     let flag = |on, c| if on { c } else { "" };
-    let data: String = packet.data.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!(
-        "{bus} {:x} -{}{}{} {data}",
-        h.id,
-        flag(h.extended, "x"),
-        flag(h.fd, "f"),
-        flag(h.brs, "b"),
-    ))
+    let header = if let Some(h) = packet.can {
+        let (x, f, b) = (flag(h.extended, "x"), flag(h.fd, "f"), flag(h.brs, "b"));
+        format!("can {:x} -{x}{f}{b}", h.id)
+    } else if let Some(h) = packet.lin {
+        let c = flag(h.checksum_model == LinChecksum::Classic, "c");
+        let b = flag(!h.checksum_ok(&packet.data), "b");
+        format!("lin {:x} -{c}{b}", h.id)
+    } else if let Some(h) = packet.flexray {
+        let channels = CHANNELS.iter().position(|c| *c == h.channel);
+        let channels = channels.map_or(0, |i| i + 1);
+        format!("flexray {} {} {channels}", h.slot, h.cycle)
+    } else {
+        "bytes".into()
+    };
+    let mut text = format!("{bus} {header} ");
+    for b in &packet.data {
+        text.extend([b >> 4, b & 15].map(|d| char::from_digit(d.into(), 16).unwrap_or('0')));
+    }
+    text
 }
 
 pub(super) fn parse_frame(text: &str) -> Option<(usize, Packet)> {
-    let mut words = text.split(' ');
+    let mut words = text.split_whitespace();
     let bus = words.next()?.parse().ok()?;
-    let id = u32::from_str_radix(words.next()?, 16).ok()?;
-    let flags = words.next()?;
-    let hex = words.next().unwrap_or("");
-    if !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+    let hex = |s| u32::from_str_radix(s, 16).ok();
+    let mut packet = match words.next()? {
+        "can" => {
+            let (id, flags) = (hex(words.next()?)?, words.next()?);
+            Packet {
+                can: Some(CanHeader {
+                    id,
+                    extended: flags.contains('x'),
+                    fd: flags.contains('f'),
+                    brs: flags.contains('b'),
+                }),
+                ..Packet::default()
+            }
+        }
+        "lin" => {
+            let id = hex(words.next()?)?.try_into().ok()?;
+            let model = match words.next()?.contains('c') {
+                true => LinChecksum::Classic,
+                false => LinChecksum::Enhanced,
+            };
+            let data = parse_data(words.next())?;
+            return Some((bus, Packet::lin(id, model, data)));
+        }
+        "flexray" => {
+            let (slot, cycle) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+            let channels: usize = words.next()?.parse().ok()?;
+            let channel = *CHANNELS.get(channels.checked_sub(1)?)?;
+            Packet::flexray(slot, cycle, channel, [])
+        }
+        "bytes" => Packet::default(),
+        _ => return None,
+    };
+    packet.data = parse_data(words.next())?;
+    Some((bus, packet))
+}
+
+fn parse_data(hex: Option<&str>) -> Option<Vec<u8>> {
+    let hex = hex.unwrap_or("").as_bytes();
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
-    let data = (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
-        .collect::<Option<Vec<u8>>>()?;
-    let mut packet = Packet::bytes(data);
-    packet.can = Some(CanHeader {
-        id,
-        extended: flags.contains('x'),
-        fd: flags.contains('f'),
-        brs: flags.contains('b'),
-    });
-    Some((bus, packet))
+    let digit = |b: u8| char::from(b).to_digit(16);
+    hex.chunks(2)
+        .map(|c| Some((digit(c[0])? << 4 | digit(c[1])?) as u8))
+        .collect()
 }
 
 #[cfg(unix)]

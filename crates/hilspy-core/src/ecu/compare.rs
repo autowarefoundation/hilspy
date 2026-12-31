@@ -48,17 +48,27 @@ impl Transport for ReferenceEnd {
     }
 }
 
-/// The name and fields of a frame; one the network description does not know
-/// is named by its identifier.
+/// The messages of a packet that have a name.
+pub(super) fn decode_known(codec: &mut dyn Codec, packet: Packet) -> Result<Vec<(String, Fields)>> {
+    let all = codec.decode(packet)?.into_iter();
+    Ok(all.filter_map(|m| Some((m.name?, m.fields))).collect())
+}
+
+/// The messages of a packet; one the network description does not know is
+/// named by its identifier.
 pub(super) fn decode(codec: &mut dyn Codec, packet: Packet) -> Result<Vec<(String, Fields)>> {
-    let id = packet.can.map(|h| h.id);
+    let id = match (packet.can, packet.lin, packet.flexray) {
+        (Some(h), _, _) => format!("0x{:x}", h.id),
+        (_, Some(h), _) => format!("0x{:x}", h.id),
+        (_, _, Some(h)) => format!("slot {}", h.slot),
+        _ => "bytes".into(),
+    };
     let named = |m: Message| match (m.name, m.packet) {
         (Some(name), _) => (name, m.fields),
         (None, packet) => {
             let data = packet.map(|p| p.data).unwrap_or_default();
             let hex = data.iter().map(|b| format!("{b:02x}")).collect();
-            let name = id.map_or("frame".into(), |id| format!("0x{id:x}"));
-            (name, vec![("data".into(), Value::Str(hex))])
+            (id.clone(), vec![("data".into(), Value::Str(hex))])
         }
     };
     Ok(codec.decode(packet)?.into_iter().map(named).collect())

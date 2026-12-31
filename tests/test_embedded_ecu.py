@@ -14,9 +14,7 @@ from typing import Any
 import pytest
 
 import hilspy
-
-sys.path.insert(0, str(Path(__file__).parent.parent / "examples"))
-import embedded_ecu
+from hilspy.examples import embedded_ecu
 
 pytestmark = pytest.mark.skipif(
     os.name == "nt" or not any(map(shutil.which, ("cc", "gcc", "clang"))),
@@ -27,8 +25,7 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture
 def ecus(tmp_path: Path) -> Path:
     """The example's files, to build and change."""
-    ignore = shutil.ignore_patterns("build")
-    return Path(shutil.copytree(embedded_ecu.ECUS, tmp_path / "ecus", ignore=ignore))
+    return embedded_ecu.copy(tmp_path / "ecus")
 
 
 def edit(path: Path, **changes: Any) -> dict[str, Any]:
@@ -137,6 +134,197 @@ def test_frames_and_log(ecus: Path) -> None:
         assert log == ["5 ms, x=2.5 y=-1", "10 ms, x=7 y=-1"]
 
 
+def program(ecus: Path, body: str) -> None:
+    """Build a program of its own in place of the brake: `body` runs in every step."""
+    (ecus / "firmware" / "main.c").write_text(
+        f"""
+        #define HILSPY_SIL_IMPLEMENTATION
+        #include "hilspy_sil.h"
+        int main(void) {{
+            while (hils_tick()) {{ {body} }}
+            return 0;
+        }}
+        """
+    )
+    for name in ("brake.c", "hal_sil.c"):
+        (ecus / "firmware" / name).write_text("typedef int nothing;\n")
+    embedded_ecu.build(ecus)
+
+
+def test_frames_of_other_buses(ecus: Path) -> None:
+    """LIN, FlexRay and bytes, each on a bus of its own, sent back changed."""
+    program(
+        ecus,
+        """
+        hils_lin_frame lin;
+        hils_flexray_frame fr;
+        static uint8_t bytes[65536];
+        long n;
+        while (hils_lin_receive(0, &lin)) {
+            lin.id++;
+            lin.data[0] = lin.checksum_bad;
+            hils_lin_send(0, &lin);
+        }
+        while (hils_flexray_receive(1, &fr)) {
+            fr.slot++;
+            hils_flexray_send(1, &fr);
+        }
+        while ((n = hils_receive(2, bytes, sizeof bytes)) >= 0) hils_send(2, bytes, (size_t)n);
+        /* A buffer that is too small gets the rest in the next call. */
+        while ((n = hils_receive(3, bytes, 2)) >= 0) hils_log("%ld", n);
+        """,
+    )
+    names = ["lin", "flexray", "udp", "serial"]
+    edit(
+        ecus,
+        buses={n: {"url": f"mem://other-{n}", "codec": "raw"} for n in names},
+        ecus={"A": {"command": ["firmware/build/brake"], "buses": names}},
+        compare={},
+    )
+    clock = hilspy.Clock()
+    path = f"ecu://{ecus / 'sil.json'}"
+    lin, flexray, udp, serial = (hilspy.open(f"mem://other-{n}", clock=clock) for n in names)
+    with hilspy.open(path, "json", clock=clock) as system, lin, flexray, udp, serial:
+        lin.send(hilspy.Message(data=b"\xff\x02", id=0x10, bus="lin"))
+        lin.send(hilspy.Message(data=b"\xff", id=0x11, enhanced=False, checksum=0x12))
+        flexray.send(hilspy.Message(data=bytes(254), id=2046, cycle=63, channel="AB"))
+        big = bytes(range(256)) * 200
+        for data in (b"", b"one", big):
+            udp.send(hilspy.Message(data=data))
+        serial.send(hilspy.Message(data=b"12345"))
+        clock.advance(0.01)
+        a, b = received(lin)
+        good = hilspy.Message(data=b"\x00\x02", id=0x11, bus="lin")
+        assert (a.id, a.data, a.enhanced, a.checksum) == (0x11, good.data, True, good.checksum)
+        assert (b.id, b.data, b.enhanced) == (0x12, b"\x01", False)
+        (f,) = received(flexray)
+        assert (f.id, f.cycle, f.channel, f.data) == (2047, 63, "AB", bytes(254))
+        assert [m.data for m in received(udp)] == [b"", b"one", big]
+        messages = received(system)
+        assert [m["message"] for m in messages if m.name == "ecu.log"] == ["2", "2", "1"]
+        assert not [m for m in messages if m.name == "ecu.error"]
+
+
+def compare_with_chart(
+    ecus: Path, body: str, bus: dict[str, Any], node: str | None, variables: list[dict[str, Any]]
+) -> str:
+    """A program and, as its reference, a chart that copies its input."""
+    program(ecus, body)
+    (source, target) = (v["name"] for v in variables)
+    chart = {
+        "name": "Copy",
+        "step": 0.01,
+        "initial": "On",
+        "variables": variables,
+        "states": [{"id": "On", "during": f"{target} = {source}"}],
+    }
+    (ecus / "copy.chart.json").write_text(json.dumps(chart))
+    ecu: dict[str, Any] = {
+        "command": ["firmware/build/brake"],
+        "start": {"x": 0} if source == "x" else {},
+    } | ({"node": node} if node else {})
+    edit(
+        ecus,
+        buses={"bus": bus},
+        ecus={"A": ecu},
+        compare={"A": {"reference": {"model": "copy.chart.json"}}},
+    )
+    return f"ecu://{ecus / 'sil.json'}"
+
+
+@pytest.mark.parametrize("wrong", [False, True])
+def test_compare_on_lin(ecus: Path, wrong: bool) -> None:
+    fibex = f"fibex:{Path(__file__).parent / 'data' / 'lin_flexray.xml'}"
+    body = """
+        static unsigned tick;
+        static uint8_t level;
+        hils_lin_frame f;
+        while (hils_lin_receive(0, &f))
+            if (f.id == 16) level = f.data[0]; /* 0.5 % */
+        if (tick++ % 4 == 0) {
+            hils_lin_frame s = {17, 1, 0, 2, {0, 0}};
+            s.data[0] = (uint8_t)(LEVEL); /* 0.1 A */
+            hils_lin_send(0, &s);
+        }
+    """.replace("LEVEL", "level * 5 & 0x7f" if wrong else "level * 5")
+    url = compare_with_chart(
+        ecus,
+        body,
+        {"url": "mem://sil-lin", "codec": fibex, "options": {"channel": "Lin", "strict": False}},
+        "Lamp",
+        [
+            {"name": "LightCmd.Brightness", "causality": "input", "type": "Float64"},
+            {"name": "LightStatus.Current", "causality": "output", "type": "Float64"},
+        ],
+    )
+    clock = hilspy.Clock()
+    with (
+        hilspy.open(url, "json", clock=clock) as system,
+        hilspy.open("mem://sil-lin", fibex, channel="Lin", ecu="Bcm", clock=clock) as master,
+    ):
+        for level in (10, 20):
+            master.send("LightCmd", {"Brightness": level, "Mode": 1})
+            clock.advance(1)
+        messages = received(system)
+        status = received(master)
+    assert {m.name for m in status} == {"LightStatus"} and len(status) == 50
+    assert [m["frames"] for m in messages if m.name == "ecu.compare"][-1] == 50
+    assert not [m for m in messages if m.name == "ecu.error"]
+    found = [(m["message"], m["signal"]) for m in messages if m.name == "ecu.mismatch"]
+    assert found == ([("LightStatus", "Current")] if wrong else [])
+
+
+@pytest.mark.parametrize("wrong", [False, True])
+def test_compare_someip_on_udp(ecus: Path, wrong: bool, free_port: int) -> None:
+    """A notification of SOME/IP, sent as UDP datagrams, when an input changes."""
+    someip = f"someip:{Path(__file__).parent / 'data' / 'someip.xml'}"
+    body = """
+        static int last = -1;
+        static uint8_t session;
+        int mode = (int)hils_input("x", 0);
+        if (mode != last) {
+            uint8_t m[17] = {0x12, 0x34, 0x80, 0x02, 0, 0, 0, 9, 0, 0, 0, 0, 1, 1, 2, 0, 0};
+            m[11] = ++session;
+            m[16] = MODE;
+            hils_send(0, m, sizeof m);
+            last = mode;
+        }
+    """.replace("MODE", "0" if wrong else "(uint8_t)mode")
+    url = compare_with_chart(
+        ecus,
+        body,
+        {"url": f"udp://127.0.0.1:{free_port}", "codec": someip},
+        None,
+        [
+            {"name": "x", "causality": "input", "type": "Float64"},
+            {
+                "name": "VehicleService.changed_Mode_field.Mode",
+                "causality": "output",
+                "type": "Int32",
+            },
+        ],
+    )
+    chart = json.loads((ecus / "copy.chart.json").read_text())
+    chart["states"][0]["during"] = "VehicleService.changed_Mode_field.Mode = int(x)"
+    (ecus / "copy.chart.json").write_text(json.dumps(chart))
+    clock = hilspy.Clock()
+    with (
+        hilspy.open(f"udp://127.0.0.1:{free_port}?listen", someip) as other,
+        hilspy.open(url, "json", clock=clock) as system,
+    ):
+        clock.advance(0.5)
+        system.send("A", {"x": 2})
+        clock.advance(0.5)
+        first, second = other.recv(timeout=5), other.recv(timeout=5)
+        messages = received(system)
+    assert first is not None and second is not None
+    assert second.name == "VehicleService.changed_Mode_field" and second["session_id"] == 2
+    assert [m["frames"] for m in messages if m.name == "ecu.compare"] == [2]
+    assert not [m for m in messages if m.name == "ecu.error"]
+    found = [m["signal"] for m in messages if m.name == "ecu.mismatch"]
+    assert found == (["Mode"] if wrong else [])
+
+
 @pytest.mark.parametrize(
     ("script", "error"),
     [
@@ -187,8 +375,21 @@ def test_a_trace_is_needed_to_compare(ecus: Path) -> None:
         hilspy.open(f"ecu://{ecus / 'sil.json'}?trace=false", "json", clock=hilspy.Clock())
 
 
-def test_the_example_reports_every_bug() -> None:
-    script = Path(embedded_ecu.__file__)
-    done = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=300)
+def example(directory: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run it as a user of the installed package does, from any directory."""
+    command = [sys.executable, "-m", "hilspy.examples.embedded_ecu", *args]
+    return subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=300)
+
+
+def test_the_example_copies_its_files(tmp_path: Path) -> None:
+    assert example(tmp_path, "--copy", "mine").returncode == 0
+    assert embedded_ecu.run(tmp_path / "mine") == ([], 1200)
+    again = example(tmp_path, "--copy", "mine")
+    assert again.returncode != 0 and "exists already" in again.stderr
+
+
+def test_the_example_reports_every_bug(tmp_path: Path) -> None:
+    done = example(tmp_path)
     assert done.returncode == 0, done.stdout + done.stderr
+    assert list(tmp_path.iterdir()) == []
     assert done.stdout.count("frames compared") == len(embedded_ecu.BUGS)

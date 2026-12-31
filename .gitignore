@@ -13,4 +13,3 @@ __pycache__/
 # Built by tools/build_studio.py
 /python/hilspy/studio/static/studio.js
 /python/hilspy/studio/static/studio_bg.wasm
-/examples/ecus/firmware/build/

@@ -62,8 +62,10 @@ uv run tools/setup_host.py --dashboard --no-v4l2   # docker pull the image of th
   is C99 (and C++) for POSIX without dependencies, ships in the wheel and is
   compiled into users' code: keep its functions compatible, and raise the
   version of its protocol when `ecu/process.rs` no longer understands an old
-  one. `examples/ecus/firmware` must behave exactly as `brake.chart.json`, and
-  each of its `BRAKE_BUG`s must be found (`tests/test_embedded_ecu.py`).
+  one. `python/hilspy/examples/ecus/firmware` must behave exactly as
+  `brake.chart.json`, and each of its `BRAKE_BUG`s must be found
+  (`tests/test_embedded_ecu.py`). `hilspy.examples` ships in the wheel and
+  runs without a checkout: it writes to temporary directories only.
 - `studio/` is a workspace of its own with its own `Cargo.lock`; its
   `wasm-bindgen` is pinned to the CLI that `tools/build_studio.py` installs.
   The studio's server stays on the loopback interface with its `Host` /

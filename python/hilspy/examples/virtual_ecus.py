@@ -1,9 +1,9 @@
-"""Run three virtual ECUs (examples/ecus: state charts, built into FMUs) on one
+"""Run three virtual ECUs (ecus/: state charts, built into FMUs) on one
 simulated CAN bus, and watch their state transitions and frames.
 
-    uv run python examples/virtual_ecus.py [LOG.jsonl]
+    python -m hilspy.examples.virtual_ecus [LOG.jsonl]
 
-`python -m hilspy.studio examples/ecus/system.json` shows and edits the same ECUs.
+`python -m hilspy.studio` shows and edits the same ECUs (ecus/system.json).
 """
 
 import sys
