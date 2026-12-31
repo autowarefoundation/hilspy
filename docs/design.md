@@ -169,6 +169,8 @@ deadlocking. A Python exception raised in a plugin travels through the core as
 * `dbc`: `can-dbc` parses; `Database::from_dbc` resolves value tables,
   comments, `GenMsgCycleTime`, `GenSigStartValue`, `VFrameFormat`,
   `SIG_VALTYPE_` floats and multiplexing (`M`/`mN` and `SG_MUL_VAL_` ranges).
+  Signals assigned to no message, which Vector tools write under
+  `VECTOR__INDEPENDENT_SIG_MSG`, are left out.
   Bit layout: Intel signals occupy `start..start+size`; Motorola signals are
   `size` bits from the start bit's position in most-significant-first order.
   Integer raw values are unsigned or two's complement (the DBC value types),

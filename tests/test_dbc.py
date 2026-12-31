@@ -129,6 +129,24 @@ def test_windows_1252(tmp_path: Path, mem: str) -> None:
         assert not ch.closed
 
 
+def test_signals_assigned_to_no_message(tmp_path: Path, mem: str) -> None:
+    # Vector tools write them under a pseudo-message of 0 bytes.
+    text = DBC.read_text()
+    unassigned = (
+        "BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n"
+        ' SG_ Spare : 0|2@1+ (1,0) [0|0] "" Vector__XXX\n\n'
+    )
+    dbc = tmp_path / "unassigned.dbc"
+    dbc.write_text(text.replace("BO_ ", unassigned + "BO_ ", 1))
+    fields = {"Speed": 12.0, "Accel": 0.0, "Gear": "D", "Counter": 0}
+    with hilspy.open(mem, f"dbc:{dbc}") as tx, hilspy.open(mem, f"dbc:{dbc}") as rx:
+        tx.send("VehicleSpeed", fields)
+        m = rx.recv(1.0)
+        assert m is not None and m["Speed"] == 12.0
+        with pytest.raises(hilspy.Error):
+            tx.send("VECTOR__INDEPENDENT_SIG_MSG", {"Spare": 1})
+
+
 def test_acts_as_an_ecu(mem: str, vehicle_dbc: str) -> None:
     # VehicleSpeed: VCU -> ADAS; SteeringCmd: ADAS -> VCU; ImuData: GNSS -> ADAS.
     with (

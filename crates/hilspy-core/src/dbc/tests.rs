@@ -266,6 +266,20 @@ fn parse_errors() {
 }
 
 #[test]
+fn signals_assigned_to_no_message_are_left_out() {
+    let text = "VERSION \"\"\n\nNS_ :\n\nBS_:\n\nBU_: A\n\n\
+        BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n \
+        SG_ Spare : 0|2@1+ (1,0) [0|0] \"\" B\n SG_ Unused : 0|16@1- (0.1,0) [0|0] \"\" Vector__XXX\n\n\
+        BO_ 1 M: 1 A\n SG_ S : 0|8@1+ (1,0) [0|0] \"\" A\n\n\
+        CM_ SG_ 3221225472 Spare \"kept for later\";\n\
+        VAL_ 3221225472 Spare 1 \"On\" 0 \"Off\" ;\n";
+    let db = Database::parse(text).unwrap();
+    let names: Vec<&str> = db.messages.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["M"]);
+    assert_eq!(db.ecus(), ["A"]);
+}
+
+#[test]
 fn raw_values_are_range_checked_physically() {
     let db = db();
     let m = db.message_by_name("VehicleSpeed").unwrap();
