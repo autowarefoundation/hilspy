@@ -56,6 +56,8 @@ uv run tools/setup_host.py --dashboard --no-v4l2   # docker pull the image of th
 - Virtual ECUs (`ecu://`) are FMUs. The chart model, its checks and the C it
   becomes live in `hilspy-chart`, which does no I/O and must build for wasm32:
   the studio's page uses the same code. Do not check charts anywhere else.
+  Guards and actions are C, passed to the C compiler as they are written
+  (`code.rs`): do not parse or translate them, and add no syntax of our own.
   The files (`*.chart.json`, `system.json`), the `ecu.*` trace messages and the
   text of a transition's log message are interfaces: keep them compatible.
 - Embedded code as an ECU (`"command"`): `python/hilspy/include/hilspy_sil.h`

@@ -112,7 +112,7 @@
       "w": 170,
       "h": 80,
       "parent": "Control",
-      "entry": "DriveRequest.Enable = false;\nDriveRequest.TargetSpeed = 0.0;\nDriveRequest.Brake = 0.0"
+      "entry": "DriveRequest.Enable = false;\nDriveRequest.TargetSpeed = 0.0;\nDriveRequest.Brake = 0.0;"
     },
     {
       "id": "Active",
@@ -122,7 +122,7 @@
       "h": 290,
       "parent": "Control",
       "initial": "Cruise",
-      "entry": "DriveRequest.Enable = true"
+      "entry": "DriveRequest.Enable = true;"
     },
     {
       "id": "Cruise",
@@ -131,8 +131,8 @@
       "w": 210,
       "h": 70,
       "parent": "Active",
-      "entry": "DriveRequest.Brake = 0.0",
-      "during": "DriveRequest.TargetSpeed = clamp(set_speed, 0.0, 130.0)"
+      "entry": "DriveRequest.Brake = 0.0;",
+      "during": "DriveRequest.TargetSpeed = fmin(fmax(set_speed, 0.0), 130.0);"
     },
     {
       "id": "Emergency",
@@ -141,7 +141,7 @@
       "w": 210,
       "h": 70,
       "parent": "Active",
-      "entry": "DriveRequest.TargetSpeed = 0.0;\nDriveRequest.Brake = 100.0"
+      "entry": "DriveRequest.TargetSpeed = 0.0;\nDriveRequest.Brake = 100.0;"
     },
     {
       "id": "Monitor",
@@ -150,7 +150,7 @@
       "w": 270,
       "h": 370,
       "initial": "Watching",
-      "during": "time_to_collision = obstacle / max(VehicleState.Speed / 3.6, 0.1);\nDriveRequest.tx_enable = !silent"
+      "during": "time_to_collision = obstacle / fmax(VehicleState.Speed / 3.6, 0.1);\nDriveRequest.tx_enable = !silent;"
     },
     {
       "id": "Watching",
@@ -173,7 +173,7 @@
     {
       "from": "Idle",
       "to": "Active",
-      "guard": "cruise && VehicleState.Mode != \"Off\" && active(Watching)"
+      "guard": "cruise && VehicleState.Mode != VehicleState_Mode_Off && active(Watching)"
     },
     {
       "from": "Active",

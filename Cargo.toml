@@ -35,9 +35,8 @@ prost = "0.14"
 prost-build = "0.14"
 prost-reflect = { version = "0.16", features = ["text-format"] }
 protox = "0.10"
-# ecu://: FMUs (FMI 2.0 and 3.0); state charts (syn parses the expressions).
+# ecu://: FMUs (FMI 2.0 and 3.0); state charts.
 fmi-rs = "0.4"
-syn = { version = "2", default-features = false, features = ["full", "parsing"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 # v4l2:// (Linux): JPEG and PNG frames.

@@ -139,6 +139,17 @@ def test_run(client: Client) -> None:
 
 
 @needs_compiler
+def test_check(client: Client) -> None:
+    chart = json.loads((ECUS / "vcu.chart.json").read_text())
+    status, answer, _ = client.ask("POST", "/api/check", {"chart": chart})
+    assert (status, json.loads(answer)) == (200, [])
+    chart["transitions"][0]["guard"] = "ignitoin"
+    (problem,) = json.loads(client.ask("POST", "/api/check", {"chart": chart})[1])
+    assert (problem["kind"], problem["index"], problem["field"]) == ("transition", 0, "guard")
+    assert "ignitoin" in problem["message"]
+
+
+@needs_compiler
 def test_build(client: Client) -> None:
     chart = json.loads((ECUS / "vcu.chart.json").read_text())
     status, fmu, _ = client.ask("POST", "/api/build", {"chart": chart})

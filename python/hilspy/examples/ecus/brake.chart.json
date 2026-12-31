@@ -102,7 +102,7 @@
       "w": 680,
       "h": 330,
       "initial": "Released",
-      "during": "demand = if DriveRequest.rx_age > 0.1 { 0.0 } else { DriveRequest.Brake };\nBrakeState.Pressure = BrakeState.Pressure + clamp(demand - BrakeState.Pressure, -rate * 0.01, rate * 0.01)"
+      "during": "demand = DriveRequest.rx_age > 0.1 ? 0.0 : DriveRequest.Brake;\nBrakeState.Pressure += fmin(fmax(demand - BrakeState.Pressure, -rate * 0.01), rate * 0.01);"
     },
     {
       "id": "Released",
@@ -111,7 +111,7 @@
       "w": 170,
       "h": 80,
       "parent": "Working",
-      "entry": "BrakeState.Status = \"Released\""
+      "entry": "BrakeState.Status = BrakeState_Status_Released;"
     },
     {
       "id": "Applying",
@@ -120,7 +120,7 @@
       "w": 190,
       "h": 80,
       "parent": "Working",
-      "entry": "BrakeState.Status = \"Applying\""
+      "entry": "BrakeState.Status = BrakeState_Status_Applying;"
     },
     {
       "id": "Holding",
@@ -129,7 +129,7 @@
       "w": 190,
       "h": 80,
       "parent": "Working",
-      "entry": "BrakeState.Status = \"Holding\""
+      "entry": "BrakeState.Status = BrakeState_Status_Holding;"
     },
     {
       "id": "Fault",
@@ -137,7 +137,7 @@
       "y": 150,
       "w": 160,
       "h": 80,
-      "entry": "BrakeState.Status = \"Fault\"; BrakeState.Pressure = 0.0"
+      "entry": "BrakeState.Status = BrakeState_Status_Fault; BrakeState.Pressure = 0.0;"
     }
   ],
   "transitions": [

@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::expr;
+use crate::code;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -150,7 +150,57 @@ pub struct Problem {
     pub message: String,
 }
 
+impl<'de> Deserialize<'de> for Problem {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Text {
+            kind: String,
+            index: usize,
+            field: String,
+            message: String,
+        }
+        let p = Text::deserialize(d)?;
+        let name = |s: &str| {
+            let unknown = || serde::de::Error::custom(format!("unknown name {s:?}"));
+            Problem::name(s).ok_or_else(unknown)
+        };
+        Ok(Self {
+            kind: name(&p.kind)?,
+            index: p.index,
+            field: name(&p.field)?,
+            message: p.message,
+        })
+    }
+}
+
 impl Problem {
+    /// The kinds and fields a problem may be in.
+    pub(crate) fn name(name: &str) -> Option<&'static str> {
+        const NAMES: [&str; 20] = [
+            "chart",
+            "variable",
+            "state",
+            "transition",
+            "name",
+            "step",
+            "states",
+            "code",
+            "items",
+            "start",
+            "id",
+            "parent",
+            "initial",
+            "from",
+            "to",
+            "guard",
+            "action",
+            "entry",
+            "during",
+            "exit",
+        ];
+        NAMES.into_iter().find(|n| *n == name)
+    }
+
     /// The problem with the name of what it is about.
     pub fn describe(&self, chart: &Chart) -> String {
         let place = match self.kind {
@@ -191,7 +241,7 @@ pub(crate) fn check_period(what: &str, seconds: f64) -> Result<(), String> {
 /// The root: the chart itself, above the outermost states.
 pub(crate) type Parent = Option<usize>;
 
-/// A chart whose names are resolved and whose code is translated.
+/// A chart whose names are resolved.
 pub(crate) struct Checked {
     pub states: Vec<CheckedState>,
     pub top: Children,
@@ -214,9 +264,6 @@ impl Children {
 pub(crate) struct CheckedState {
     pub parent: Parent,
     pub children: Children,
-    pub entry: String,
-    pub during: String,
-    pub exit: String,
 }
 
 pub(crate) struct CheckedTransition {
@@ -224,8 +271,6 @@ pub(crate) struct CheckedTransition {
     pub to: usize,
     /// The innermost state that contains both ends.
     pub scope: Parent,
-    pub guard: String,
-    pub action: String,
 }
 
 /// The value of a variable at the start, as text both C and XML read.
@@ -237,48 +282,9 @@ pub(crate) enum Start {
     Enum(i64),
 }
 
-/// The C lvalue of variable `i`.
-pub(crate) fn c_variable(i: usize) -> String {
-    format!("m->v{i}")
-}
-
-struct Names<'a> {
-    variables: HashMap<&'a str, usize>,
-    states: HashMap<&'a str, usize>,
-    chart: &'a Chart,
-}
-
 /// `s` and what contains it, innermost first.
 pub(crate) fn path(s: usize, parent: impl Fn(usize) -> Parent) -> Vec<usize> {
     std::iter::successors(Some(s), |&s| parent(s)).collect()
-}
-
-/// Names as seen from the code of a state.
-struct View<'a> {
-    names: &'a Names<'a>,
-    state: usize,
-}
-
-impl expr::Scope for View<'_> {
-    fn variable(&self, name: &str) -> Option<expr::Variable> {
-        let i = *self.names.variables.get(name)?;
-        let v = &self.names.chart.variables[i];
-        Some(expr::Variable {
-            c: c_variable(i),
-            ty: v.ty,
-            items: v.items.clone(),
-            causality: v.causality,
-        })
-    }
-
-    fn active(&self, state: &str) -> Option<String> {
-        let i = *self.names.states.get(state)?;
-        Some(format!("m->active[{i}]"))
-    }
-
-    fn elapsed(&self) -> String {
-        format!("(m->time - m->entered[{}])", self.state)
-    }
 }
 
 #[derive(Default)]
@@ -300,7 +306,8 @@ impl Chart {
         serde_json::from_str(json).map_err(|e| format!("not a state chart: {e}"))
     }
 
-    /// Everything wrong with the chart (nothing: it can be built).
+    /// Everything wrong with the chart, but for its code: that is for the C
+    /// compiler to say ([`crate::diagnostics`]).
     pub fn check(&self) -> Vec<Problem> {
         self.checked().err().unwrap_or_default()
     }
@@ -328,13 +335,14 @@ impl Chart {
         let mut variables = HashMap::new();
         let mut starts = Vec::new();
         for (i, v) in self.variables.iter().enumerate() {
-            if !v.name.split('.').all(expr::is_name) {
+            if !v.name.split('.').all(code::is_name) {
                 problems.add(
                     "variable",
                     i,
                     "name",
                     "the name is words of letters, digits and _, joined by dots \
-                     (Message.Signal); reserved words such as \"type\" are not allowed"
+                     (Message.Signal); words of C such as \"double\" and names \
+                     that start with h_ are not allowed"
                         .into(),
                 );
             } else if v.name == "time" || is_region(&v.name) {
@@ -372,15 +380,19 @@ impl Chart {
             }
         }
 
+        for (i, field, message) in code::clashes(&self.variables) {
+            problems.add("variable", i, field, message);
+        }
+
         let mut states = HashMap::new();
         for (i, s) in self.states.iter().enumerate() {
-            if !expr::is_name(&s.id) {
+            if !code::is_name(&s.id) {
                 problems.add(
                     "state",
                     i,
                     "id",
                     "the name is letters, digits and _, starts with a letter and is not \
-                     a reserved word"
+                     a word of C"
                         .into(),
                 );
             }
@@ -449,35 +461,15 @@ impl Chart {
             .map(|(i, s)| children(Some(i), &s.initial, s.parallel))
             .collect();
 
-        let names = Names {
-            variables,
-            states,
-            chart: self,
-        };
-        let mut checked = Vec::new();
-        for ((i, s), children) in self.states.iter().enumerate().zip(inner) {
-            let view = View {
-                names: &names,
-                state: i,
-            };
-            let mut code = |field, source: &str| {
-                expr::action(source, &view).unwrap_or_else(|e| {
-                    problems.add("state", i, field, e);
-                    String::new()
-                })
-            };
-            checked.push(CheckedState {
-                parent: parents[i],
-                entry: code("entry", &s.entry),
-                during: code("during", &s.during),
-                exit: code("exit", &s.exit),
-                children,
-            });
-        }
+        let checked = parents
+            .iter()
+            .zip(inner)
+            .map(|(&parent, children)| CheckedState { parent, children })
+            .collect();
         let mut transitions = Vec::new();
         for (i, t) in self.transitions.iter().enumerate() {
             let mut end = |field, name: &str| {
-                let found = names.states.get(name).copied();
+                let found = states.get(name).copied();
                 if found.is_none() {
                     problems.add("transition", i, field, format!("unknown state {name:?}"));
                 }
@@ -503,29 +495,7 @@ impl Chart {
                         .into(),
                 );
             }
-            let view = View {
-                names: &names,
-                state: from,
-            };
-            let guard = match t.guard.trim() {
-                "" => Ok("true".into()),
-                g => expr::condition(g, &view),
-            };
-            let guard = guard.unwrap_or_else(|e| {
-                problems.add("transition", i, "guard", e);
-                String::new()
-            });
-            let action = expr::action(&t.action, &view).unwrap_or_else(|e| {
-                problems.add("transition", i, "action", e);
-                String::new()
-            });
-            transitions.push(CheckedTransition {
-                from,
-                to,
-                scope,
-                guard,
-                action,
-            });
+            transitions.push(CheckedTransition { from, to, scope });
         }
         if problems.0.is_empty() {
             Ok(Checked {

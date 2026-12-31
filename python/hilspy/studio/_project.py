@@ -9,7 +9,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import hilspy
-from hilspy._hilspy import _CHART_ENTRY, _CHART_SUFFIX, _build_fmu, _describe_network
+from hilspy._hilspy import (
+    _CHART_ENTRY,
+    _CHART_SUFFIX,
+    _build_fmu,
+    _check_chart,
+    _describe_network,
+)
 
 #: Trace messages kept of a run; the oldest go first.
 HISTORY = 400_000
@@ -97,6 +103,11 @@ class Project:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 _write(path, json.dumps(chart, indent=2, ensure_ascii=False) + "\n")
             _write(self.path, json.dumps(system, indent=2, ensure_ascii=False) + "\n")
+
+    def check(self, chart: Any) -> list[dict[str, Any]]:
+        """What is wrong with a chart, its C code included."""
+        problems: list[dict[str, Any]] = json.loads(_check_chart(json.dumps(chart)))
+        return problems
 
     def build(self, chart: Any) -> bytes:
         """The FMU of a chart."""
