@@ -14,6 +14,7 @@ use fmi_rs::model_description::{self as md, FMIMajorVersion};
 use hilspy_chart::{Causality, Item, Logging};
 use tempfile::TempDir;
 
+use super::build::COVER;
 use super::config;
 use crate::error::{Error, Result};
 use crate::value::Value;
@@ -105,6 +106,21 @@ impl Variable {
     }
 }
 
+/// Where the code of a chart has been: a place is 1 once it was there.
+pub(super) struct Cover {
+    map: *mut [u8; COVER],
+    /// Keeps the map where it is.
+    _library: libloading::Library,
+}
+
+impl Cover {
+    /// Take the map, and begin with an empty one. Not while the FMU runs.
+    pub fn take(&mut self) -> [u8; COVER] {
+        // SAFETY: only the FMU's code writes to it, and it does not run now.
+        unsafe { std::ptr::replace(self.map, [0; COVER]) }
+    }
+}
+
 enum Instance {
     V2(Arc<FMU2<CS>>),
     V3(Arc<FMU3>),
@@ -192,6 +208,8 @@ pub(super) struct Fmu {
     pub step: Option<f64>,
     initialized: bool,
     log: Arc<Log>,
+    /// Its shared library, if this is FMI 3.0.
+    library: PathBuf,
     // Dropped in this order: the instance and its library, then its files.
     instance: Instance,
     _files: TempDir,
@@ -235,6 +253,7 @@ impl Fmu {
             Logging::Categories(c) => (!c.is_empty(), false),
         };
         let no_cs = || config(path.display(), "the FMU does not support co-simulation");
+        let mut shared = PathBuf::new();
         let (instance, variables, step) = match version {
             FMIMajorVersion::V2 => {
                 let d = md::fmi2::ModelDescription::from_string(&text)
@@ -277,6 +296,7 @@ impl Fmu {
                         format!("the FMU has no binary for {PLATFORM_TUPLE}"),
                     ));
                 }
+                shared.clone_from(&file);
                 let library = NativeLibrary::load(file).map_err(|e| config(path.display(), e))?;
                 let fmu = FMU3::instantiateCoSimulation(
                     Box::new(library),
@@ -315,6 +335,7 @@ impl Fmu {
             step,
             initialized: false,
             log,
+            library: shared,
             instance,
             _files: files,
         };
@@ -381,6 +402,30 @@ impl Fmu {
         }
         self.initialized = true;
         Ok(())
+    }
+
+    /// The map of where the code of a chart has been, if it was built with
+    /// one ([`build_covered`](super::build::build_covered)).
+    pub fn cover(&self) -> Option<Cover> {
+        // SAFETY: the library is loaded already, so no code of it runs; the
+        // symbol, if it is there, is the array hilspy's own runtime declares.
+        unsafe {
+            let library = libloading::Library::new(&self.library).ok()?;
+            let map = *library.get::<*mut [u8; COVER]>(b"h_cover").ok()?;
+            Some(Cover {
+                map,
+                _library: library,
+            })
+        }
+    }
+
+    /// Back to what it was when it was loaded.
+    pub fn reset(&mut self) -> Result<()> {
+        self.initialized = false;
+        match &self.instance {
+            Instance::V2(f) => self.check2("reset", f.reset()),
+            Instance::V3(f) => self.check3("reset", f.reset()),
+        }
     }
 
     /// Compute from `time` to `time + step`.

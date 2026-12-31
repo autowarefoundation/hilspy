@@ -10,7 +10,7 @@ from hilspy import Message
 
 def test_public_surface_is_minimal() -> None:
     # Programs (python -m), attributes only once imported.
-    programs = {"examples", "studio"}
+    programs = {"examples", "fuzz", "studio"}
     public = sorted(n for n in dir(hilspy) if not n.startswith("_") and n not in programs)
     assert public == [
         "Channel",

@@ -174,6 +174,27 @@ fn pieces(chart: &Chart) -> Vec<Piece<'_>> {
     all
 }
 
+/// The numbers in the code, for a search to try: not what they mean.
+pub(crate) fn numbers(chart: &Chart) -> Vec<f64> {
+    let number = |word: &str| {
+        if let Some(hex) = word.strip_prefix("0x").or(word.strip_prefix("0X")) {
+            let hex = hex.trim_end_matches(['l', 'L', 'u', 'U']);
+            return u32::from_str_radix(hex, 16).ok().map(f64::from);
+        }
+        let word = word.trim_end_matches(['f', 'F', 'l', 'L', 'u', 'U']);
+        word.parse::<f64>().ok().filter(|x| x.is_finite())
+    };
+    pieces(chart)
+        .iter()
+        .flat_map(|p| {
+            p.text
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        })
+        .filter(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+        .filter_map(number)
+        .collect()
+}
+
 /// Whether a text may call `held()` or `rising()`, and how often at most.
 fn watches(text: &str) -> usize {
     text.matches("held").count() + text.matches("rising").count()

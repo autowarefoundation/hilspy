@@ -251,3 +251,16 @@ fn systems_with_embedded_code_and_references() {
         assert!(e.contains(error), "{e}");
     }
 }
+
+#[test]
+fn numbers_of_the_code() {
+    let chart = Chart::parse(
+        r#"{"name": "N", "step": 0.1, "initial": "A",
+            "variables": [{"name": "x1", "type": "Float64", "start": 7}],
+            "states": [{"id": "A", "entry": "x1 = 2.5f;"}, {"id": "B"}],
+            "transitions": [{"from": "A", "to": "B",
+                "guard": "x1 >= .5 && x1 < 0x1Fu || held(x1 < 2.5, 10)"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(chart.numbers(), [0.5, 2.5, 7.0, 10.0, 31.0]);
+}

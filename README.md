@@ -473,6 +473,69 @@ rights, and so is the C in a chart: open only system files, charts and FMUs
 you trust. The studio serves this
 computer only. Bus simulation inside FMUs (FMI-LS-BUS) is not supported.
 
+### Fuzzing charts
+
+Can each transition of a chart happen at all, and how? A fuzzer looks for the
+inputs:
+
+```sh
+python -m hilspy.fuzz ecus/vcu.chart.json
+python -m hilspy.fuzz ecus/vcu.chart.json --seconds 60 --range VehicleState.Speed=0:250 --output found.json
+```
+
+```text
+ecus/vcu.chart.json: 6 of 6 transitions found, 661 runs
+  4: Drive -> Standby [!DriveRequest.Enable]
+    taken at 0.03 s
+      at 0 s: ignition = true
+      at 0.01 s: DriveRequest.Enable = true
+      at 0.02 s: DriveRequest.Enable = false
+```
+
+[LibAFL](https://github.com/AFLplusplus/LibAFL) changes the inputs and their
+times, and goes on from what reached a new state or a new place in the
+chart's C code, so it also gets through conditions that depend on each other
+(`key == 77 && brake < 0.5` in a state reached by `held(brake >= 10.0, 1.0)`).
+What it finds is shortened before it is shown. The exit status is 0 if every
+transition was found and 1 if not, for CI; the same `--seed` and `--runs`
+search the same way again, unless `--seconds` ends it first.
+
+**What it found becomes a test**: keep the file of `--output` with your
+sources, and have CI run the chart again with its inputs.
+
+```sh
+python -m hilspy.fuzz ecus/vcu.chart.json --thorough --output tests/crash.json   # a crash was found: mend the chart
+python -m hilspy.fuzz ecus/vcu.chart.json --replay tests/crash.json   # exit status 1 should it come back
+```
+
+* Inputs that crashed the chart, or had it never return, must not any more.
+* Each transition found must happen at the same time again. After a change
+  that was meant to move it, write the file anew.
+* A transition that these inputs should *not* have caused: write
+  `"never": true` beside its `"from"` and `"to"` in the file, and the replay
+  fails until the chart is mended, and if it ever happens again. Remove the
+  other entries if you do not want to fix their behaviour.
+
+Good to know:
+
+* **Not found is not impossible**: it says whether the state was ever active;
+  search longer (`--seconds`, `--length` of a run) before you call it dead.
+* **It tests one chart alone**: every input is free, signals and `rx_age` of
+  a bus too, so it can find a way that the other ECUs never let happen. Keep
+  an input to what is possible with `--range`. Parameters keep their start
+  values.
+* C code that crashes (an integer divided by zero) or never returns is
+  reported with the inputs of that run. The search ends when every transition
+  is found; with `--thorough` it goes on for all of `--seconds` to look for
+  that.
+* **It does not know what is right**: a transition that should not have
+  happened is found like any other. Say what must never be in the chart, in C,
+  and search with `--thorough`: `if (active(Drive) && !ignition) abort();`
+* Whether embedded code does the same as its chart is looked for in the same
+  way: see [below](#fuzzing-embedded-code).
+* It needs a C compiler, as any chart does. MSVC (`cl`) cannot tell where the
+  code has been, so the search is weaker with it than with GCC, Clang or Zig.
+
 ### Finding bugs in embedded code
 
 The code of a real ECU can take the place of a virtual one: built for this
@@ -583,6 +646,52 @@ once per simulated second. A test passes if there is no `ecu.mismatch` and no
   ...). What belongs to the sender, such as the `session_id` of SOME/IP, goes
   into `ignore` if the code counts it in another way.
 * Embedded code runs on Linux and macOS only.
+
+#### Fuzzing embedded code
+
+A scenario shows only the differences on its way. A fuzzer looks for others:
+give the code and its chart the same inputs, and where they do not do the same,
+one of them is wrong.
+
+```console
+$ python -m hilspy.examples.embedded_ecu --copy ecus --bug 3
+$ python -m hilspy.fuzz ecus/sil.json --output found.json
+ecus/sil.json: BRAKE and its reference: 2 differences, 34 runs, 10156 frames compared, 6 of 6 transitions taken
+  DIFFERENT at 0.53 s: BrakeState.Status is 0, not 3
+    with
+      at 0 s: broken = true
+      at 0.01 s: broken = false
+      at 0.51 s: broken = true
+      at 0.52 s: broken = false
+  ...
+$ python -m hilspy.fuzz ecus/sil.json --replay found.json    # mended? and for CI from now on
+```
+
+It finds each of the five bugs above without a scenario, most in some
+seconds, and shortens the inputs to what is needed.
+
+* **What it does**: only the compared ECU and its reference run (`--ecu` if
+  there are several), on buses of their own; the real ones are left alone. In
+  place of the other ECUs it sends the messages the chart takes, at their
+  cycle times, with values in the range the network description allows, or
+  stops sending one (`DriveRequest.tx_enable = false`). Before the first
+  change all signals are 0 and all messages are sent. It also sets the inputs
+  that both have (`broken`).
+* First it looks for inputs that lead the chart everywhere, then whether the
+  code goes there too, and on from there. `NOT COMPARED` are transitions it
+  never took: nothing is known about them.
+* The exit status is 1 if there was a difference, or if the code crashed or
+  took longer for a step than its `timeout`. It ends at the first run that has
+  one; `--thorough` uses all of `--seconds` (30) and lists more.
+* `tolerance`, `time_tolerance` and `ignore` count as in any comparison. A
+  difference with inputs that cannot occur goes away with `--range
+  VehicleState.Speed=0:250`.
+* **None found is not none there**: search longer, or with another `--seed`.
+  The search is led by the branches of the chart, not by those of the code, so
+  what only the code has is found by chance. It cannot tell which of the two
+  is wrong, and a mistake that both have does not show.
+* The reference has to be a chart. The code is started anew for each run, some
+  dozens per second, and must not write to files that the next run reads.
 
 ### Link outages
 
@@ -950,6 +1059,7 @@ Run them on `localhost` with `ansible_python_interpreter: /usr/bin/python3`
 ```sh
 uv run python examples/virtual_ecu.py                              # cyclic DBC message, in-process
 uv run python examples/virtual_ecu.py --url can://vcan0
+uv run python -m hilspy.fuzz python/hilspy/examples/ecus/vcu.chart.json   # inputs for every transition
 uv run python -m hilspy.examples.embedded_ecu                      # find bugs in embedded C code
 uv run python examples/gnss_simulator.py "tcp://127.0.0.1:28784?listen"
 uv run python examples/gnss_simulator.py "file://sim.sbf?write" --seconds 5

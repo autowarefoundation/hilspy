@@ -312,6 +312,16 @@ impl Chart {
         self.checked().err().unwrap_or_default()
     }
 
+    /// The numbers written in the code of the chart: the limits and times its
+    /// conditions depend on are probably among them.
+    pub fn numbers(&self) -> Vec<f64> {
+        let starts = self.variables.iter().filter_map(|v| v.start.as_f64());
+        let mut all: Vec<f64> = code::numbers(self).into_iter().chain(starts).collect();
+        all.sort_by(f64::total_cmp);
+        all.dedup();
+        all
+    }
+
     pub(crate) fn checked(&self) -> Result<Checked, Vec<Problem>> {
         let mut problems = Problems::default();
         if self.name.is_empty()

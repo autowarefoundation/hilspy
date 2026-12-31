@@ -2,6 +2,24 @@
  * generated chart.c after `Model`, `variables`, `chart_init` and `chart_run`.
  * Written by hilspy (Apache-2.0). */
 
+#ifdef H_COVER
+/* For a search for inputs: the compiler (-fsanitize-coverage=trace-pc) has
+ * each branch of the code call this, which notes the place it was called at. */
+#if defined(__has_attribute)
+#if __has_attribute(no_sanitize_coverage)
+#define H_NO_COVER __attribute__((no_sanitize_coverage))
+#endif
+#endif
+#ifndef H_NO_COVER
+#define H_NO_COVER __attribute__((no_sanitize("coverage")))
+#endif
+FMI3_Export unsigned char h_cover[H_COVER];
+H_NO_COVER void __sanitizer_cov_trace_pc(void) {
+    uintptr_t from = (uintptr_t)__builtin_return_address(0);
+    h_cover[(from - (uintptr_t)__sanitizer_cov_trace_pc) % H_COVER] = 1;
+}
+#endif
+
 /* Another state (none: a new one) for `m`, which keeps its logger. */
 static void h_replace(Model *m, const Model *by) {
     Model old = *m;

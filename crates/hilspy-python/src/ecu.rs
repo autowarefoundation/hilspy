@@ -1,4 +1,4 @@
-//! What `hilspy.studio` and `hilspy.examples` need beyond the public API:
+//! What `hilspy.studio`, `hilspy.fuzz` and `hilspy.examples` need beyond the public API:
 //! checking and building the FMU of a chart, the C compiler for it, and reading a network
 //! description. Texts are JSON.
 
@@ -39,6 +39,64 @@ pub(crate) fn build_fmu(py: Python<'_>, chart: &str, path: PathBuf) -> PyResult<
 #[pyfunction(name = "_check_chart")]
 pub(crate) fn check_chart(py: Python<'_>, chart: &str) -> PyResult<String> {
     py.detach(|| ecu::check_chart(&ecu::parse_chart(chart)?))
+        .py()
+}
+
+/// Look for inputs that make each transition of the state chart `chart`
+/// happen; `search` and the report are JSON (`hilspy_core::ecu::explore`).
+/// The chart runs in this process; the inputs it has are in the file `current`.
+#[pyfunction(name = "_explore_chart")]
+pub(crate) fn explore_chart(
+    py: Python<'_>,
+    chart: &str,
+    search: &str,
+    current: PathBuf,
+) -> PyResult<String> {
+    py.detach(|| {
+        let search = ecu::Search::parse(search)?;
+        ecu::explore(&ecu::parse_chart(chart)?, &search, &current)
+    })
+    .py()
+}
+
+/// Run the state chart `chart` again with the inputs of a `report` of
+/// `_explore_chart` (`hilspy_core::ecu::replay`).
+#[pyfunction(name = "_replay_chart")]
+pub(crate) fn replay_chart(
+    py: Python<'_>,
+    chart: &str,
+    report: &str,
+    current: PathBuf,
+) -> PyResult<String> {
+    py.detach(|| ecu::replay(&ecu::parse_chart(chart)?, report, &current))
+        .py()
+}
+
+/// Look for inputs with which an ECU of the system file `system` is not as
+/// its reference (`hilspy_core::ecu::contrast`).
+#[pyfunction(name = "_explore_system")]
+pub(crate) fn explore_system(
+    py: Python<'_>,
+    system: PathBuf,
+    ecu: Option<&str>,
+    search: &str,
+    current: PathBuf,
+) -> PyResult<String> {
+    py.detach(|| ecu::contrast(&system, ecu, &ecu::Search::parse(search)?, &current))
+        .py()
+}
+
+/// Run them again with the inputs of a `report` of `_explore_system`
+/// (`hilspy_core::ecu::replay_contrast`).
+#[pyfunction(name = "_replay_system")]
+pub(crate) fn replay_system(
+    py: Python<'_>,
+    system: PathBuf,
+    ecu: Option<&str>,
+    report: &str,
+    current: PathBuf,
+) -> PyResult<String> {
+    py.detach(|| ecu::replay_contrast(&system, ecu, report, &current))
         .py()
 }
 
