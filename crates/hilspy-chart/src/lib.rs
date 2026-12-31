@@ -19,6 +19,6 @@ pub use chart::{
 };
 pub use source::{parse_event, Event, SourceFile, CHART_ENTRY};
 pub use system::{
-    is_chart, Bus, Ecu, Logging, Message, Network, Signal, System, CHART_SUFFIX, NEVER, RX_AGE,
-    TX_ENABLE,
+    is_chart, Bus, Compare, Ecu, Logging, Message, Network, Signal, System, CHART_SUFFIX, NEVER,
+    REFERENCE_SUFFIX, RX_AGE, TX_ENABLE,
 };

@@ -58,6 +58,12 @@ uv run tools/setup_host.py --dashboard --no-v4l2   # docker pull the image of th
   the studio's page uses the same code. Do not check charts anywhere else.
   The files (`*.chart.json`, `system.json`), the `ecu.*` trace messages and the
   text of a transition's log message are interfaces: keep them compatible.
+- Embedded code as an ECU (`"command"`): `python/hilspy/include/hilspy_sil.h`
+  is C99 (and C++) for POSIX without dependencies, ships in the wheel and is
+  compiled into users' code: keep its functions compatible, and raise the
+  version of its protocol when `ecu/process.rs` no longer understands an old
+  one. `examples/ecus/firmware` must behave exactly as `brake.chart.json`, and
+  each of its `BRAKE_BUG`s must be found (`tests/test_embedded_ecu.py`).
 - `studio/` is a workspace of its own with its own `Cargo.lock`; its
   `wasm-bindgen` is pinned to the CLI that `tools/build_studio.py` installs.
   The studio's server stays on the loopback interface with its `Host` /

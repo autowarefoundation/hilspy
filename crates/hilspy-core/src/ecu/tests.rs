@@ -500,3 +500,31 @@ fn a_compiler_is_brought_only_where_none_is_installed() {
     let chosen = ("ccache".into(), vec!["gcc".to_owned()]);
     assert_eq!(find("ccache gcc", dir.path()).unwrap(), chosen);
 }
+
+#[test]
+fn frames_of_embedded_code() {
+    use super::process::{frame_text, parse_frame};
+    use crate::message::Packet;
+    let mut fd = Packet::can(0x1234_5678, vec![0, 0xAB, 0xFF]);
+    let h = fd.can.as_mut().unwrap();
+    (h.fd, h.brs) = (true, true);
+    for (bus, packet, text) in [
+        (0, Packet::can(0x100, vec![1, 0x20]), "0 100 - 0120"),
+        (1, Packet::can(0x7FF, vec![]), "1 7ff - "),
+        (2, fd, "2 12345678 -xfb 00abff"),
+    ] {
+        assert_eq!(frame_text(bus, &packet).unwrap(), text);
+        assert_eq!(parse_frame(text), Some((bus, packet)));
+    }
+    assert!(frame_text(0, &Packet::bytes(vec![1])).is_err());
+    for bad in [
+        "",
+        "0",
+        "0 zz - 00",
+        "0 100 - 0",
+        "0 100 - 0g",
+        "x 100 - 00",
+    ] {
+        assert_eq!(parse_frame(bad), None, "{bad}");
+    }
+}

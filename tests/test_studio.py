@@ -46,7 +46,7 @@ class Client:
 
 @pytest.fixture
 def directory(tmp_path: Path) -> Path:
-    for file in ECUS.iterdir():
+    for file in ECUS.glob("*.*"):
         shutil.copy(file, tmp_path)
     return tmp_path
 

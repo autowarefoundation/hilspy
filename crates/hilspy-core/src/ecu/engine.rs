@@ -22,8 +22,11 @@
 //! | `ecu.log` | `status`, `category`, `message`: what the FMU logged (FMI's `logMessage`) |
 //! | `ecu.error` | `message`; an ECU whose FMU fails stops, the others go on |
 //! | `ecu.overrun` | `late`: on the wall clock, by how much the steps lag |
+//! | `ecu.mismatch` | the ECU is not as its reference: `kind` (`value`, `missing`, `extra`), `bus`, `message` and, of a value, `signal`, `expected`, `actual`; once until it is right again |
+//! | `ecu.compare` | every second: `frames` compared and `mismatches` among them, so far |
 //!
-//! and sent: a message named after an ECU sets its inputs and parameters.
+//! and sent: a message named after an ECU sets its inputs and parameters
+//! (and those of its reference).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -31,32 +34,48 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hilspy_chart::{is_chart, Causality, Chart, Ecu as Config, System, NEVER, RX_AGE, TX_ENABLE};
+use hilspy_chart::{
+    is_chart, Causality, Chart, Ecu as Config, System, NEVER, REFERENCE_SUFFIX, RX_AGE, TX_ENABLE,
+};
 
+use super::compare::{decode, Comparison, ReferenceEnd, Wire};
 use super::fmu::{Fmu, Kind, Variable};
+use super::model::Model;
 use super::network::{codec_of, load_network, options_of};
+use super::process::Process;
 use super::{build_fmu, config, read};
 use crate::channel::Channel;
 use crate::clock::{ns_after, to_ns, Clock};
-use crate::codec::json;
+use crate::codec::{self, json, Codec};
 use crate::dbc::Database;
 use crate::error::{Error, Result};
 use crate::message::{now_timestamp, Message, Packet};
 use crate::queue::Queue;
 use crate::transport::Transport;
 use crate::url::Endpoint;
-use crate::value::Value;
+use crate::value::{Options, Value};
 
 /// The period of an ECU when neither the system nor its FMU names one.
 const DEFAULT_STEP: f64 = 0.01;
 /// Messages an ECU takes from a bus in one step, so that a flooded bus
 /// cannot stop the simulation.
 const MAX_RECEIVED: usize = 10_000;
+/// Nanoseconds between two `ecu.compare`.
+const REPORT: i64 = 1_000_000_000;
 
 /// What `send` needs, without waiting for a step to end.
 struct Port {
     variables: Vec<Variable>,
-    pending: Mutex<Vec<(usize, Value)>>,
+    pending: Mutex<Pending>,
+}
+
+/// Values set by hand, for the ECU's next step.
+#[derive(Default)]
+struct Pending {
+    own: Vec<(usize, Value)>,
+    /// The same for its reference, handed on when the ECU takes its own: so
+    /// both get them in the same step, whenever they are set.
+    reference: Vec<(usize, Value)>,
 }
 
 struct Shared {
@@ -100,10 +119,22 @@ struct Receive {
     at: Option<i64>,
 }
 
+/// The codecs of a bus for an ECU that is not itself a channel's user:
+/// embedded code, or one that is compared.
+struct Decoders {
+    /// What the ECU receives.
+    rx: Box<dyn Codec>,
+    /// What it sends, as the others see it.
+    tx: Box<dyn Codec>,
+    /// Encodes what an FMU sends.
+    encoder: Box<dyn Codec>,
+}
+
 struct Ecu {
     name: String,
-    model: String,
-    fmu: Fmu,
+    /// Its file or command.
+    source: String,
+    model: Model,
     step: i64,
     next: i64,
     /// Until its FMU fails.
@@ -113,6 +144,12 @@ struct Ecu {
     /// Whether the codec of each knows the messages from a description.
     described: Vec<bool>,
     channels: Vec<Channel>,
+    decoders: Vec<Decoders>,
+    /// To its reference, or from the ECU it is the reference of; by bus.
+    wires: Vec<Arc<Wire>>,
+    is_reference: bool,
+    /// The frames it sent in this step, if it is compared.
+    sent: Vec<(usize, String, Fields)>,
     start: Vec<(usize, Value)>,
     transmit: Vec<Transmit>,
     receive: BTreeMap<String, Receive>,
@@ -120,10 +157,20 @@ struct Ecu {
     warnings: Vec<String>,
 }
 
+/// An ECU and its reference.
+struct Pair {
+    ecu: String,
+    reference: String,
+    comparison: Comparison,
+    report: i64,
+}
+
 struct Engine {
     system: System,
     dir: PathBuf,
+    /// References come after all others: they get what those received.
     ecus: Vec<Ecu>,
+    pairs: Vec<Pair>,
     /// The time the simulation started at (the FMUs' time 0), and the time
     /// the trace gives it.
     origin: i64,
@@ -149,9 +196,11 @@ fn build_charts<'a>(
     dir: &Path,
     work: &Path,
 ) -> Result<BTreeMap<&'a str, PathBuf>> {
+    let references = system.compare.iter().map(|(name, c)| (name, &c.reference));
     let charts: BTreeMap<&str, &str> = system
         .ecus
         .iter()
+        .chain(references)
         .filter(|(_, e)| is_chart(&e.model))
         .map(|(name, e)| (e.model.as_str(), name.as_str()))
         .collect();
@@ -197,19 +246,42 @@ impl Ecus {
         }
         let work = tempfile::tempdir()?;
         let built = build_charts(&system, &dir, work.path())?;
-        let mut ecus = Vec::new();
-        for (name, of) in &system.ecus {
+        if !trace && !system.compare.is_empty() {
+            return Err(Error::Config(
+                "compare: its result is in the trace, which ?trace=false turns off".into(),
+            ));
+        }
+        let load = |name: &str, of: &Config, node: &Config| {
             let file = built.get(of.model.as_str());
             let file = file.cloned().unwrap_or_else(|| dir.join(&of.model));
-            let ecu = Ecu::load(name, of, &system, &networks, &file)
-                .map_err(|e| config(format_args!("ECU {name}"), e))?;
-            ecus.push(ecu);
+            Ecu::load(name, of, node, &system, &networks, &file, &dir)
+                .map_err(|e| config(format_args!("ECU {name}"), e))
+        };
+        let mut ecus = Vec::new();
+        for (name, of) in &system.ecus {
+            ecus.push(load(name, of, of)?);
+        }
+        let mut pairs = Vec::new();
+        for (name, compare) in &system.compare {
+            let reference = format!("{name}{REFERENCE_SUFFIX}");
+            let node = &system.ecus[name];
+            let mut other = load(&reference, &compare.reference, node)?;
+            let ecu = ecus.iter_mut().find(|e| e.name == *name);
+            let ecu = ecu.expect("System::parse checks it");
+            ecu.pair_with(&mut other, &compare.reference);
+            ecus.push(other);
+            pairs.push(Pair {
+                ecu: name.clone(),
+                reference,
+                comparison: Comparison::new(compare)?,
+                report: 0,
+            });
         }
         let ports = ecus
             .iter()
             .map(|e| {
                 let port = Port {
-                    variables: e.fmu.variables.clone(),
+                    variables: e.model.variables().to_vec(),
                     pending: Mutex::default(),
                 };
                 (e.name.clone(), port)
@@ -223,6 +295,7 @@ impl Ecus {
                     system,
                     dir,
                     ecus,
+                    pairs,
                     origin: 0,
                     origin_time: 0.0,
                     trace,
@@ -264,6 +337,7 @@ impl Transport for Ecus {
         let (name, fields) = json::parse(&packet.data)?;
         let port = self.shared.ports.get(&name).ok_or_else(|| {
             let mut known: Vec<_> = self.shared.ports.keys().map(String::as_str).collect();
+            known.retain(|n| !n.ends_with(REFERENCE_SUFFIX));
             known.sort_unstable();
             Error::NotFound(format!(
                 "no ECU named {name:?} (ECUs: {})",
@@ -280,7 +354,19 @@ impl Transport for Ecus {
             }
             set.push((i, port.variables[i].convert(value)?));
         }
-        port.pending.lock().unwrap().extend(set);
+        // The reference gets what it has, too.
+        let reference = format!("{name}{REFERENCE_SUFFIX}");
+        let mut same = Vec::new();
+        if let Some(other) = self.shared.ports.get(&reference) {
+            for (field, value) in &fields {
+                if let Some(i) = shared_input(&other.variables, field) {
+                    same.push((i, other.variables[i].convert(value)?));
+                }
+            }
+        }
+        let mut pending = port.pending.lock().unwrap();
+        pending.own.extend(set);
+        pending.reference.extend(same);
         Ok(())
     }
 
@@ -322,6 +408,13 @@ fn settable(variables: &[Variable], name: &str) -> Result<usize> {
             "{name} is not an input or a parameter"
         ))),
     }
+}
+
+/// The variable `name` of a reference if it can be set as the ECU's is.
+fn shared_input(variables: &[Variable], name: &str) -> Option<usize> {
+    settable(variables, name)
+        .ok()
+        .filter(|&i| !variables[i].fixed)
 }
 
 /// The steps due at `at` on a virtual clock; schedules the next.
@@ -412,6 +505,9 @@ impl Engine {
                 .map_err(|e| config(format_args!("ECU {}", ecu.name), e))?;
         }
         self.ecus = ecus;
+        for pair in &mut self.pairs {
+            pair.report = origin + REPORT;
+        }
         for ecu in &self.ecus {
             self.emit(shared, "ecu.info", origin, Some(&ecu.name), ecu.info());
         }
@@ -430,18 +526,77 @@ impl Engine {
                 .ports
                 .get(&ecu.name)
                 .map(|p| std::mem::take(&mut *p.pending.lock().unwrap()));
-            ecu.receive(at, pending.unwrap_or_default(), out)
+            let pending = pending.unwrap_or_default();
+            if !pending.reference.is_empty() {
+                // It is after the ECU in the same round.
+                let reference = format!("{}{REFERENCE_SUFFIX}", ecu.name);
+                if let Some(port) = shared.ports.get(&reference) {
+                    port.pending.lock().unwrap().own.extend(pending.reference);
+                }
+            }
+            ecu.receive(at, pending.own, out)
         });
         let origin = self.origin;
         self.each(shared, at, Which::Due, |ecu, out| {
             let from = (ecu.next - ecu.step - origin) as f64 * 1e-9;
-            ecu.fmu.step(from, ecu.step as f64 * 1e-9)?;
+            ecu.model.step(from, ecu.step as f64 * 1e-9)?;
             ecu.show(out)
         });
         self.each(shared, at, Which::Due, |ecu, out| ecu.send(at, out));
         for ecu in self.ecus.iter_mut().filter(|e| e.next <= at) {
             ecu.next += ecu.step;
         }
+        self.compare(at, shared);
+    }
+
+    /// Compare what was sent at `at`.
+    fn compare(&mut self, at: i64, shared: &Shared) {
+        let mut pairs = std::mem::take(&mut self.pairs);
+        for pair in &mut pairs {
+            let mut buses = Vec::new();
+            for ecu in &mut self.ecus {
+                let actual = ecu.name == pair.ecu;
+                if !actual && ecu.name != pair.reference {
+                    continue;
+                }
+                if actual {
+                    buses.clone_from(&ecu.buses);
+                }
+                for (bus, message, fields) in ecu.sent.drain(..) {
+                    if actual {
+                        pair.comparison.actual(at, bus, message, fields);
+                    } else {
+                        pair.comparison.expected(at, bus, message, fields);
+                    }
+                }
+            }
+            for m in pair.comparison.judge(at) {
+                let bus = buses.get(m.bus).map_or("", String::as_str);
+                let mut fields = vec![
+                    ("kind".into(), str(m.kind)),
+                    ("bus".into(), str(bus)),
+                    ("message".into(), str(m.message)),
+                ];
+                if let Some((signal, expected, actual)) = m.value {
+                    fields.push(("signal".into(), str(signal)));
+                    fields.push(("expected".into(), expected));
+                    fields.push(("actual".into(), actual));
+                }
+                self.emit(shared, "ecu.mismatch", m.at, Some(&pair.ecu), fields);
+            }
+            if at >= pair.report {
+                while pair.report <= at {
+                    pair.report += REPORT;
+                }
+                let c = &pair.comparison;
+                let fields = vec![
+                    ("frames".into(), Value::Int(c.frames)),
+                    ("mismatches".into(), Value::Int(c.mismatches)),
+                ];
+                self.emit(shared, "ecu.compare", at, Some(&pair.ecu), fields);
+            }
+        }
+        self.pairs = pairs;
     }
 
     /// Do `work` for the ECUs and trace what it reports at `at`; an ECU
@@ -463,7 +618,7 @@ impl Engine {
                 entries: Vec::new(),
             };
             let result = work(ecu, &mut out);
-            for entry in ecu.fmu.take_log() {
+            for entry in ecu.model.take_log() {
                 out.add("ecu.log", || {
                     vec![
                         ("status".into(), str(entry.status)),
@@ -524,31 +679,41 @@ impl Trace {
 }
 
 impl Ecu {
+    /// `node`: the ECU whose buses and node it has (itself, or the one it is
+    /// the reference of).
     fn load(
         name: &str,
         config: &Config,
+        node: &Config,
         system: &System,
         networks: &Networks,
         file: &Path,
+        dir: &Path,
     ) -> Result<Self> {
-        let fmu = Fmu::load(file, name, &config.log)?;
+        let (source, model) = if config.command.is_empty() {
+            let fmu = Fmu::load(file, name, &config.log)?;
+            (config.model.clone(), Model::Fmu(fmu))
+        } else {
+            let process = Process::new(name, config, dir)?;
+            (config.command.join(" "), Model::Process(process))
+        };
+        let variables = model.variables();
         let mut start = Vec::new();
         for (field, value) in &config.start {
-            let i = settable(&fmu.variables, field)?;
+            let i = settable(variables, field)?;
             let value = crate::value::from_json(value.clone());
-            start.push((i, fmu.variables[i].convert(&value)?));
+            start.push((i, variables[i].convert(&value)?));
         }
-        let buses: Vec<String> = system
-            .buses_of(config)
-            .into_iter()
-            .map(Into::into)
-            .collect();
-        let step = ns(config.step.or(fmu.step).unwrap_or(DEFAULT_STEP))?;
+        let buses: Vec<String> = system.buses_of(node).into_iter().map(Into::into).collect();
+        let step = ns(config
+            .step
+            .or(model.suggested_step())
+            .unwrap_or(DEFAULT_STEP))?;
         let mut ecu = Self {
             name: name.to_owned(),
-            model: config.model.clone(),
-            shown: vec![None; fmu.variables.len()],
-            fmu,
+            source,
+            shown: vec![None; model.variables().len()],
+            model,
             step,
             next: 0,
             running: true,
@@ -558,25 +723,53 @@ impl Ecu {
                 .collect(),
             buses,
             channels: Vec::new(),
+            decoders: Vec::new(),
+            wires: Vec::new(),
+            is_reference: false,
+            sent: Vec::new(),
             start,
             transmit: Vec::new(),
             receive: BTreeMap::new(),
             warnings: Vec::new(),
         };
-        ecu.map(config, networks)?;
+        if matches!(ecu.model, Model::Fmu(_)) {
+            ecu.map(config, networks)?;
+        }
         Ok(ecu)
+    }
+
+    /// Make `other` the reference of this ECU; `config` is that of `other`.
+    fn pair_with(&mut self, other: &mut Self, config: &Config) {
+        self.wires = self.buses.iter().map(|_| Arc::default()).collect();
+        other.wires.clone_from(&self.wires);
+        other.is_reference = true;
+        // It starts from the same inputs, unless it has values of its own.
+        for (i, value) in &self.start {
+            let name = &self.model.variables()[*i].name;
+            let theirs = other.model.variables();
+            match settable(theirs, name) {
+                Ok(j) if !config.start.contains_key(name) => match theirs[j].convert(value) {
+                    Ok(v) => other.start.push((j, v)),
+                    Err(e) => self.warnings.push(format!("the reference: {e}")),
+                },
+                Ok(_) => {}
+                Err(_) => self
+                    .warnings
+                    .push(format!("the reference has no input {name:?}")),
+            }
+        }
     }
 
     /// Find the bus signals of the FMU's inputs and outputs.
     fn map(&mut self, config: &Config, networks: &Networks) -> Result<()> {
         for variable in config.signals.keys() {
-            if !self.fmu.variables.iter().any(|v| v.name == *variable) {
+            if !self.model.variables().iter().any(|v| v.name == *variable) {
                 return Err(Error::Config(format!(
                     "signals: the FMU has no variable {variable:?}"
                 )));
             }
         }
-        for (i, v) in self.fmu.variables.iter().enumerate() {
+        for (i, v) in self.model.variables().iter().enumerate() {
             let input = v.causality == Causality::Input;
             if !input && v.causality != Causality::Output {
                 continue;
@@ -665,11 +858,18 @@ impl Ecu {
         clock: Option<&Clock>,
         origin: i64,
     ) -> Result<()> {
-        let node = system.ecus.get(&self.name).and_then(|c| c.node.clone());
-        for (name, described) in self.buses.iter().zip(&self.described) {
+        let node = self
+            .name
+            .strip_suffix(REFERENCE_SUFFIX)
+            .filter(|_| self.is_reference);
+        let node = system.ecus.get(node.unwrap_or(&self.name));
+        let node = node.and_then(|c| c.node.clone());
+        let is_process = matches!(self.model, Model::Process(_));
+        for (i, (name, described)) in self.buses.iter().zip(&self.described).enumerate() {
             let bus = &system.buses[name];
             let codec = codec_of(bus, dir);
             let mut options = options_of(bus);
+            let mut seen_by_all = options.clone();
             if *described {
                 if let Some(node) = &node {
                     options.insert("ecu", str(node));
@@ -677,10 +877,28 @@ impl Ecu {
                 // Enumerations go by number; names are for people.
                 if !bus.options.contains_key("decode_choices") {
                     options.insert("decode_choices", Value::Bool(false));
+                    seen_by_all.insert("decode_choices", Value::Bool(false));
                 }
             }
-            let channel = Channel::open_on(&bus.url, &codec, options, clock.cloned())
-                .map_err(|e| config(format_args!("bus {name}"), e))?;
+            let open = |options: &Options| codec::open(&codec, options.clone());
+            let in_bus = |e| config(format_args!("bus {name}"), e);
+            if is_process || !self.wires.is_empty() {
+                self.decoders.push(Decoders {
+                    rx: open(&options).map_err(in_bus)?,
+                    tx: open(&seen_by_all).map_err(in_bus)?,
+                    encoder: open(&options).map_err(in_bus)?,
+                });
+            }
+            let channel = if self.is_reference {
+                let end = Arc::new(ReferenceEnd(self.wires[i].clone()));
+                let codec = open(&options).map_err(in_bus)?;
+                Channel::with_clock(end, codec, clock.cloned())
+            } else if is_process {
+                // It gets every frame there is, as on a real bus.
+                Channel::open_on(&bus.url, "raw", Options::new(), clock.cloned()).map_err(in_bus)?
+            } else {
+                Channel::open_on(&bus.url, &codec, options, clock.cloned()).map_err(in_bus)?
+            };
             self.channels.push(channel);
         }
         for t in &mut self.transmit {
@@ -695,15 +913,15 @@ impl Ecu {
         let ages: Vec<usize> = self.receive.values().filter_map(|r| r.age).collect();
         let mut start = std::mem::take(&mut self.start);
         start.extend(ages.into_iter().map(|i| (i, Value::Float(NEVER))));
-        self.fmu.initialize(&start)?;
+        self.model.initialize(&start)?;
         self.next = origin + self.step;
         Ok(())
     }
 
     fn info(&self) -> Vec<(String, Value)> {
         let variables = self
-            .fmu
-            .variables
+            .model
+            .variables()
             .iter()
             .map(|v| {
                 let items = v
@@ -727,7 +945,7 @@ impl Ecu {
             })
             .collect();
         vec![
-            ("model".into(), str(&self.model)),
+            ("model".into(), str(&self.source)),
             ("step".into(), Value::Float(self.step as f64 * 1e-9)),
             (
                 "buses".into(),
@@ -743,8 +961,8 @@ impl Ecu {
             return Ok(());
         }
         let mut changed = Vec::new();
-        for (i, v) in self.fmu.variables.iter().enumerate() {
-            let value = self.fmu.get(i)?;
+        for (i, v) in self.model.variables().iter().enumerate() {
+            let value = self.model.get(i)?;
             if self.shown[i].as_ref() != Some(&value) {
                 changed.push((v.name.clone(), v.show(&value)));
                 self.shown[i] = Some(value);
@@ -760,7 +978,7 @@ impl Ecu {
 
     /// Take what the buses delivered and what was set by hand.
     fn receive(&mut self, at: i64, pending: Vec<(usize, Value)>, out: &mut Trace) -> Result<()> {
-        for (channel, bus) in self.channels.iter().zip(&self.buses) {
+        for (i, (channel, bus)) in self.channels.iter().zip(&self.buses).enumerate() {
             for _ in 0..MAX_RECEIVED {
                 let m = match channel.recv(Some(Duration::ZERO)) {
                     Ok(Some(m)) => m,
@@ -775,6 +993,25 @@ impl Ecu {
                         continue;
                     }
                 };
+                if let Some(packet) = &m.packet {
+                    if let Some(wire) = self.wires.get(i).filter(|_| !self.is_reference) {
+                        wire.to_reference.push(packet.clone());
+                    }
+                    if let Model::Process(process) = &mut self.model {
+                        if let Err(e) = process.receive(i, packet) {
+                            out.error(format!("bus {bus}: {e}"));
+                            continue;
+                        }
+                        match decode(&mut *self.decoders[i].rx, packet.clone()) {
+                            Ok(all) => all
+                                .into_iter()
+                                .filter(|(name, _)| !name.starts_with("0x"))
+                                .for_each(|(name, f)| out.message(bus, "rx", &name, f)),
+                            Err(e) => out.error(format!("bus {bus}: {e}")),
+                        }
+                        continue;
+                    }
+                }
                 let Some((name, r)) = m
                     .name
                     .as_ref()
@@ -787,8 +1024,8 @@ impl Ecu {
                     let Some(value) = m.field(&s.name) else {
                         continue;
                     };
-                    match self.fmu.variables[s.variable].convert(value) {
-                        Ok(v) => self.fmu.set(s.variable, &v)?,
+                    match self.model.variables()[s.variable].convert(value) {
+                        Ok(v) => self.model.set(s.variable, &v)?,
                         Err(e) => out.error(format!("{name}: {e}")),
                     }
                 }
@@ -798,20 +1035,26 @@ impl Ecu {
         for r in self.receive.values() {
             if let Some(i) = r.age {
                 let age = r.at.map_or(NEVER, |t| (at - t) as f64 * 1e-9);
-                self.fmu.set(i, &Value::Float(age))?;
+                self.model.set(i, &Value::Float(age))?;
             }
         }
         for (i, v) in pending {
-            self.fmu.set(i, &v)?;
+            self.model.set(i, &v)?;
         }
         Ok(())
     }
 
     /// Send the messages that are due, or have changed.
     fn send(&mut self, at: i64, out: &mut Trace) -> Result<()> {
+        if let Model::Process(process) = &mut self.model {
+            for (bus, packet) in std::mem::take(&mut process.sent) {
+                self.forward(bus, packet, out);
+            }
+            return Ok(());
+        }
         for t in &mut self.transmit {
             let enabled = match t.enable {
-                Some(i) => self.fmu.get(i)? == Value::Bool(true),
+                Some(i) => self.model.get(i)? == Value::Bool(true),
                 None => true,
             };
             if !enabled {
@@ -826,7 +1069,7 @@ impl Ecu {
             let values: Vec<Value> = t
                 .signals
                 .iter()
-                .map(|s| self.fmu.get(s.variable))
+                .map(|s| self.model.get(s.variable))
                 .collect::<Result<_>>()?;
             match t.cycle {
                 // In step with the cycle even when it is no multiple of the
@@ -851,6 +1094,22 @@ impl Ecu {
             match self.channels[t.bus].send(&message) {
                 Ok(()) => {
                     t.error = None;
+                    if !self.wires.is_empty() {
+                        let d = &mut self.decoders[t.bus];
+                        // The reference's own packets are on the wire.
+                        let packets = if self.is_reference {
+                            let wire = &self.wires[t.bus].from_reference;
+                            std::iter::from_fn(|| wire.pop(Some(Duration::ZERO)).ok().flatten())
+                                .collect()
+                        } else {
+                            d.encoder.encode(&message)?
+                        };
+                        for p in packets {
+                            let frames = decode(&mut *d.tx, p)?;
+                            self.sent
+                                .extend(frames.into_iter().map(|(name, f)| (t.bus, name, f)));
+                        }
+                    }
                     out.message(&self.buses[t.bus], "tx", &t.message, message.fields);
                 }
                 Err(e) => {
@@ -864,5 +1123,27 @@ impl Ecu {
             }
         }
         Ok(())
+    }
+
+    /// Put a frame of embedded code on the bus.
+    fn forward(&mut self, bus: usize, packet: Packet, out: &mut Trace) {
+        let Some(channel) = self.channels.get(bus) else {
+            return out.error(format!("it sent a frame on bus {bus}, which it has not"));
+        };
+        if let Err(e) = channel.send(&Message::raw(packet.clone())) {
+            return out.error(format!("sending: {e}"));
+        }
+        let name = &self.buses[bus];
+        match decode(&mut *self.decoders[bus].tx, packet) {
+            Ok(frames) => {
+                for (message, fields) in frames {
+                    out.message(name, "tx", &message, fields.clone());
+                    if !self.wires.is_empty() {
+                        self.sent.push((bus, message, fields));
+                    }
+                }
+            }
+            Err(e) => out.error(format!("bus {name}: what it sent: {e}")),
+        }
     }
 }

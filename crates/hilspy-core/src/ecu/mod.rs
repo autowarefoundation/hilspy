@@ -4,12 +4,17 @@
 //! ([`hilspy_chart::System`]). An ECU is an FMU: one another tool exported,
 //! or one built here from a state chart ([`build_fmu`]). Its inputs and
 //! outputs named `Message.Signal` are signals of its buses; see
-//! [`engine`] for how a step runs, and `docs/design.md`.
+//! [`engine`] for how a step runs, and `docs/design.md`. Or it is embedded
+//! code built for this computer ([`process`]). What an ECU sends can be
+//! compared with what a reference would send ([`compare`]).
 
 mod build;
+mod compare;
 mod engine;
 mod fmu;
+mod model;
 mod network;
+mod process;
 #[cfg(test)]
 mod tests;
 

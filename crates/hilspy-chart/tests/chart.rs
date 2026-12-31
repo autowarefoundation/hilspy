@@ -161,3 +161,51 @@ fn system_files() {
     assert!(e.contains("unknown bus"), "{e}");
     assert!(System::parse(r#"{"ecuz": {}}"#).is_err());
 }
+
+#[test]
+fn systems_with_embedded_code_and_references() {
+    let parse = |ecu: &str, compare: &str| {
+        System::parse(&format!(
+            r#"{{"ecus": {{"A": {ecu}, "B": {{"model": "b.fmu"}}}}, "compare": {{{compare}}}}}"#
+        ))
+    };
+    let code = r#"{"command": ["./a", "-v"], "start": {"x": 1}, "timeout": 2.0}"#;
+    let reference = r#""A": {"reference": {"model": "a.chart.json"}, "time_tolerance": 0.02}"#;
+    let s = parse(code, reference).unwrap();
+    assert_eq!(s.ecus["A"].command, ["./a", "-v"]);
+    assert_eq!(s.compare["A"].time_tolerance, 0.02);
+    // The studio keeps what it does not edit, and writes no empty fields.
+    let text = serde_json::to_string(&s).unwrap();
+    assert_eq!(System::parse(&text).unwrap(), s);
+    assert!(!text.contains(r#""model":"""#), "{text}");
+
+    for (ecu, compare, error) in [
+        (r#"{"model": "a.fmu", "command": ["a"]}"#, "", "not both"),
+        (r#"{"model": "a.fmu", "timeout": 1}"#, "", "timeout"),
+        (r#"{"command": ["a"], "cycle": {"M": 1}}"#, "", "of a model"),
+        (
+            code,
+            r#""C": {"reference": {"model": "a.fmu"}}"#,
+            "unknown ECU",
+        ),
+        (code, r#""A": {}"#, "needs a model"),
+        (
+            code,
+            r#""A": {"reference": {"model": "a.fmu", "node": "A"}}"#,
+            "are the ECU's",
+        ),
+        (
+            code,
+            r#""A": {"reference": {"model": "a.fmu"}, "tolerance": {"M.S": -1}}"#,
+            "tolerance",
+        ),
+        (
+            code,
+            r#""A": {"reference": {"model": "a.fmu"}, "time_tolerance": -1}"#,
+            "time_tolerance",
+        ),
+    ] {
+        let e = parse(ecu, compare).unwrap_err();
+        assert!(e.contains(error), "{e}");
+    }
+}

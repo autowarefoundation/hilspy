@@ -351,6 +351,29 @@ of its own.
   events and keeps it, so a live run and a saved log are viewed by the same
   code (`studio/src/trace.rs`).
 
+* **Embedded code** (`process.rs`): an ECU can be a program, production code
+  built for the host with its board functions replaced by calls of
+  `python/hilspy/include/hilspy_sil.h`. It is a process of its own, so a
+  crash or an endless loop is an `ecu.error` and does not take the simulation
+  along, and code with globals needs no change. It takes the place of the FMU
+  in a step: all time passes inside `hils_tick()`, which ends one step and
+  waits for the next. The two talk in lines of text over a Unix socket in a
+  directory only the user can enter. The frames go over it as well and not
+  over the bus by themselves: a step then has exactly the frames that were
+  there when it began, without counting them, and any bus will do, so CI
+  needs no vcan. The protocol has a version (`HELLO 1`): change it with the
+  header.
+* **Reference** (`compare.rs`): the reference of a compared ECU is one more
+  ECU of the engine, `NAME.reference`, on no bus: it is given the packets the
+  compared one received and its inputs, and what it sends goes only into the
+  comparison. The loop is closed by the ECU under test. Frames of both sides
+  are compared as decoded from the bus, so both have its resolution. With the
+  time tolerance T, frames are paired one for one within T, and a value is
+  right if the reference had it at some time within T (a signal with a
+  tolerance: if it is between those it had, give or take the tolerance). It
+  is judged T later, when all of that is known, and stamped with the time of
+  the frame.
+
 Not covered: FMI-LS-BUS (bus frames through FMI terminals), model exchange
 and scheduled execution.
 
