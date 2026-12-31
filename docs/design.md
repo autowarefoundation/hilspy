@@ -365,7 +365,7 @@ of its own.
   the rest. Two things (`Subject`) are searched:
   * a chart alone (`chart.rs`) for how each transition happens. It runs
     thousands of times in a second.
-  * an ECU beside its reference (`pair.rs`) for a difference: the chart is
+  * an ECU beside its reference (`compare.rs`) for a difference: the chart is
     the oracle, so nobody has to write down what is right. They run in the
     engine as in any comparison, but only the two of them and on `mem://`
     buses, where the search takes the place of the other ECUs. A run takes
@@ -373,6 +373,10 @@ of its own.
     first runs alone with the same messages (`Alone`), and the inputs that led
     it to something new are where the comparison begins. The feedback is the
     chart's then, too.
+
+  The studio shows a difference by running it again (`replay_contrast` with a
+  `trace`, the JSON lines of `ecu://`) and opening that as a log: the report
+  holds only the inputs, and the code may have changed since.
 
   The search is in a process of its own that writes the inputs of each run to
   a file first: they are there after a chart's code has crashed it. The report

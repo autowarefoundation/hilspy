@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import shutil
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_ecu import ECUS, needs_compiler
 
+from hilspy.examples import embedded_ecu
 from hilspy.studio._project import Project
 from hilspy.studio._server import Server
 
@@ -51,9 +54,9 @@ def directory(tmp_path: Path) -> Path:
     return tmp_path
 
 
-@pytest.fixture
-def client(directory: Path) -> Iterator[Client]:
-    server = Server(Project(directory / "system.json"))
+@contextmanager
+def serve(system: Path) -> Iterator[Client]:
+    server = Server(Project(system))
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
     thread.start()
     yield Client(server.server_port)
@@ -61,6 +64,12 @@ def client(directory: Path) -> Iterator[Client]:
     server.shutdown()
     thread.join()
     server.server_close()
+
+
+@pytest.fixture
+def client(directory: Path) -> Iterator[Client]:
+    with serve(directory / "system.json") as client:
+        yield client
 
 
 def test_pages(client: Client) -> None:
@@ -157,3 +166,24 @@ def test_build(client: Client) -> None:
     chart["initial"] = "Nowhere"
     status, answer, _ = client.ask("POST", "/api/build", {"chart": chart})
     assert status == 400 and "Nowhere" in json.loads(answer)["error"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="embedded code needs a Unix")
+def test_a_difference_is_found_and_shown(tmp_path: Path) -> None:
+    directory = embedded_ecu.copy(tmp_path / "ecus")
+    embedded_ecu.build(directory, 5)
+    project = Project(directory / "sil.json")
+    # The chart of the reference is there to look at.
+    assert "brake.chart.json" in project.load()["charts"]
+    report = project.fuzz("BRAKE", 20.0, 0)  # every run shows it
+    [difference] = report["differences"]
+    shown = project.replay("BRAKE", difference)
+    assert shown["failed"]
+    names = [json.loads(line)["name"] for line in shown["trace"].splitlines()]
+    assert names[0] == "ecu.info" and "ecu.mismatch" in names
+    embedded_ecu.build(directory)
+    assert project.replay("BRAKE", difference)["failed"] == []
+    with pytest.raises(ValueError, match="does not name ECU VCU"):
+        project.fuzz("VCU", 1.0, 0)
+    with pytest.raises(ValueError, match="at most"):
+        project.fuzz("BRAKE", 1e9, 0)

@@ -686,6 +686,13 @@ seconds, and shortens the inputs to what is needed.
 * `tolerance`, `time_tolerance` and `ignore` count as in any comparison. A
   difference with inputs that cannot occur goes away with `--range
   VehicleState.Speed=0:250`.
+* **Look at one**: `python -m hilspy.studio ecus/sil.json`, *Differences*, then
+  *Open report…* (or *Find a difference*, which searches from there). The page
+  runs the inputs again and shows what the ECU sent over what its reference
+  did, the inputs below, and the reference's chart at that moment.
+* With the same `--seed` and `--runs` (and `--seconds` enough) a search does the
+  same again, on a slow computer, too: use them in CI. Another C compiler may
+  make it another search.
 * **None found is not none there**: search longer, or with another `--seed`.
   The search is led by the branches of the chart, not by those of the code, so
   what only the code has is found by chance. It cannot tell which of the two

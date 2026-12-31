@@ -1,9 +1,11 @@
 //! What the ECUs of a run (or of a log file) did: the messages of the
 //! `ecu://` transport, by ECU and variable, for any moment of it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use hilspy_chart::{is_region, parse_event, region_name, Causality, Chart, Item, NEVER, RX_AGE};
+use hilspy_chart::{
+    is_region, parse_event, region_name, Causality, Chart, Item, NEVER, REFERENCE_SUFFIX, RX_AGE,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -39,6 +41,8 @@ type Series<T> = Vec<(f64, T)>;
 pub struct Ecu {
     pub variables: Vec<Variable>,
     pub values: HashMap<String, Series<Value>>,
+    /// The signals it sends (`Message.Signal`), where they change.
+    pub sent: BTreeMap<String, Series<Value>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +79,9 @@ pub struct Trace {
     pub log: Vec<Entry>,
     /// By bus and message name.
     pub frames: BTreeMap<(String, String), Frames>,
+    /// Where an ECU is not as its reference: the ECU and the signal, or a
+    /// whole message.
+    pub different: BTreeSet<(String, String)>,
 }
 
 fn trim<T>(v: &mut Vec<T>, keep: usize) {
@@ -141,6 +148,20 @@ impl Trace {
             "ecu.message" => {
                 let key = (text(&mut f, "bus"), text(&mut f, "message"));
                 let sent = text(&mut f, "direction") == "tx";
+                if let (true, Some(Value::Object(fields))) = (sent, f.get("fields")) {
+                    let e = self.ecus.entry(ecu.clone()).or_default();
+                    for (signal, v) in fields {
+                        let s = e.sent.entry(format!("{}.{signal}", key.1)).or_default();
+                        if s.last().is_none_or(|(_, last)| last != v) {
+                            s.push((t, v.clone()));
+                            trim(s, POINTS);
+                        }
+                    }
+                }
+                if ecu.ends_with(REFERENCE_SUFFIX) {
+                    // It is on no bus.
+                    return true;
+                }
                 let frames = self.frames.entry(key).or_default();
                 if sent {
                     if frames.sender.is_empty() {
@@ -180,8 +201,12 @@ impl Trace {
             "ecu.mismatch" => {
                 let (kind, name) = (text(&mut f, "kind"), text(&mut f, "message"));
                 let message = match text(&mut f, "signal") {
-                    s if s.is_empty() => format!("{name}: {kind}"),
+                    s if s.is_empty() => {
+                        self.different.insert((ecu.clone(), name.clone()));
+                        format!("{name}: {kind}")
+                    }
                     s => {
+                        self.different.insert((ecu.clone(), format!("{name}.{s}")));
                         let value = |field| show(&s, f.get(field).unwrap_or(&Value::Null));
                         let (actual, expected) = (value("actual"), value("expected"));
                         format!("{name}.{s} is {actual}, not {expected}")
@@ -231,6 +256,38 @@ impl Trace {
             .get(ecu)
             .and_then(|e| e.values.get(variable))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// A signal that an ECU sends.
+    pub fn sent(&self, ecu: &str, signal: &str) -> &[(f64, Value)] {
+        self.ecus
+            .get(ecu)
+            .and_then(|e| e.sent.get(signal))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The ECUs that run beside a reference, with the signals both send.
+    pub fn compared(&self) -> Vec<(String, String)> {
+        let mut all = Vec::new();
+        for (name, reference) in &self.ecus {
+            let Some(ecu) = name.strip_suffix(REFERENCE_SUFFIX) else {
+                continue;
+            };
+            let Some(own) = self.ecus.get(ecu) else {
+                continue;
+            };
+            let signals: BTreeSet<_> = reference.sent.keys().chain(own.sent.keys()).collect();
+            all.extend(signals.into_iter().map(|s| (ecu.to_owned(), s.clone())));
+        }
+        all
+    }
+
+    /// Whether the ECU was found not to be as its reference in this signal.
+    pub fn is_different(&self, ecu: &str, signal: &str) -> bool {
+        let message = signal.split('.').next().unwrap_or_default();
+        self.different
+            .iter()
+            .any(|(e, s)| e == ecu && (s == signal || s == message))
     }
 
     /// The states of `chart` that are active in `ecu` at `t`.
@@ -442,6 +499,36 @@ mod tests {
         }
         let said: Vec<_> = t.log.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(said, ["M.S is 3, not 2", "M: missing"]);
+    }
+
+    #[test]
+    fn knows_what_an_ecu_sends_beside_its_reference() {
+        let mut t = Trace::default();
+        for (at, ecu, v) in [
+            (1, "A", 0),
+            (1, "A.reference", 0),
+            (2, "A", 0),
+            (2, "A.reference", 3),
+        ] {
+            assert!(t.add(
+                json!({"name": "ecu.message", "fields": {"t": at, "ecu": ecu, "bus": "c",
+                "direction": "tx", "message": "M", "fields": {"s": v}}})
+            ));
+        }
+        assert_eq!(t.compared(), [("A".to_owned(), "M.s".to_owned())]);
+        assert_eq!(t.sent("A", "M.s"), [(1.0, json!(0))]);
+        assert_eq!(
+            t.sent("A.reference", "M.s"),
+            [(1.0, json!(0)), (2.0, json!(3))]
+        );
+        // The reference is on no bus.
+        assert_eq!(t.frames[&("c".into(), "M".into())].count, 2);
+        assert!(!t.is_different("A", "M.s"));
+        t.add(
+            json!({"name": "ecu.mismatch", "fields": {"t": 2, "ecu": "A", "kind": "value",
+            "bus": "c", "message": "M", "signal": "s", "expected": 3, "actual": 0}}),
+        );
+        assert!(t.is_different("A", "M.s") && !t.is_different("A", "M.other"));
     }
 
     #[test]

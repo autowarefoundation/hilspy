@@ -7,7 +7,9 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::api;
 use crate::canvas::remove_selected;
-use crate::store::{fix_initials, fresh, rename_state, store, variable_of, Selection, Store};
+use crate::store::{
+    ecu_of, fix_initials, fresh, own_name, rename_state, store, variable_of, Selection, Store,
+};
 use crate::trace::show;
 
 /// The first problem of a field of the chart shown.
@@ -438,7 +440,7 @@ fn FromNetwork() -> impl IntoView {
         let ecu = store.ecu.get().unwrap_or_default();
         let node = store
             .system
-            .with(|s| s.ecus.get(&ecu).and_then(|e| e.node.clone()));
+            .with(|s| s.ecus.get(own_name(&ecu)).and_then(|e| e.node.clone()));
         let has = store.chart().unwrap_or_default();
         let mut out = Vec::new();
         for n in store.networks_of(&ecu) {
@@ -533,7 +535,7 @@ fn EcuFields(name: String) -> impl IntoView {
         Signal::derive(move || {
             store
                 .system
-                .with(|s| s.ecus.get(&name.get_value()).map(f).unwrap_or_default())
+                .with(|s| ecu_of(s, &name.get_value()).map(f).unwrap_or_default())
         })
     };
     let edit = move |key: &str, change: &dyn Fn(&mut Ecu)| {
@@ -570,14 +572,22 @@ fn EcuFields(name: String) -> impl IntoView {
     let remove = move |_| {
         store.edit_system("", |s| {
             s.ecus.remove(&name.get_value());
+            s.compare.remove(&name.get_value());
         });
         store.select_ecu(None);
     };
+    let is_reference = store
+        .system
+        .with_untracked(|s| !s.ecus.contains_key(&name.get_value()));
     view! {
         <h3>"ECU "{name.get_value()}</h3>
+        {is_reference.then(|| view! {
+            <p class="hint">"What the ECU is compared with: it runs beside it and sends nothing."</p>
+        })}
         <p class="path">{get(|e| if e.command.is_empty() { e.model.clone() } else { e.command.join(" ") })}</p>
         {move || store.model().and_then(|m| store.unreadable.with(|u| u.get(&m).cloned()))
             .map(|e| view! { <em class="error">{e}</em> })}
+        <Show when=move || !is_reference>
         <Choice label="network node" get=get(|e| e.node.clone().unwrap_or_default()) options=nodes
             set=Callback::new(move |v: String| {
                 edit("", &|e| e.node = (!v.is_empty()).then(|| v.clone()));
@@ -607,9 +617,10 @@ fn EcuFields(name: String) -> impl IntoView {
                 }).collect_view()}
             </div>
         </Show>
+        </Show>
         <div class="row">
             <button on:click=build disabled=move || store.with_chart(|_| ()).is_none()>"Export FMU"</button>
-            <button on:click=remove>"Remove ECU"</button>
+            {(!is_reference).then(|| view! { <button on:click=remove>"Remove ECU"</button> })}
         </div>
     }
 }
@@ -784,7 +795,7 @@ pub fn Properties() -> impl IntoView {
         if !has_chart.get() {
             return view! {
                 <EcuFields name=ecu/>
-                <p class="hint">"An FMU of another tool: its variables are under Signals."</p>
+                <p class="hint">"Embedded code, or an FMU of another tool: its variables are under Signals."</p>
             }
             .into_any();
         }

@@ -3,15 +3,17 @@
 use std::collections::BTreeMap;
 
 use hilspy_chart::{
-    is_chart, Causality, Chart, Network, Problem, Signal as BusSignal, System, Type, Variable,
+    is_chart, Causality, Chart, Ecu, Network, Problem, Signal as BusSignal, System, Type, Variable,
+    REFERENCE_SUFFIX,
 };
 use leptos::prelude::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use wasm_bindgen_futures::spawn_local;
 
 use crate::api;
 use crate::geometry;
-use crate::trace::Trace;
+use crate::trace::{show, Trace};
 
 /// The answer about a bus: its network (none: the codec has no
 /// description), or why it cannot be read.
@@ -46,6 +48,48 @@ pub enum Panel {
     Log,
     Frames,
     Problems,
+    Differences,
+}
+
+/// An input set at a time.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Inputs {
+    pub at: f64,
+    pub set: serde_json::Map<String, Value>,
+}
+
+/// Inputs with which an ECU is not as its reference (`hilspy.fuzz`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Difference {
+    pub kind: String,
+    #[serde(default)]
+    pub message: String,
+    pub signal: Option<String>,
+    #[serde(default)]
+    pub expected: Value,
+    #[serde(default)]
+    pub actual: Value,
+    pub at: f64,
+    pub error: Option<String>,
+    pub inputs: Vec<Inputs>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Taken {
+    pub from: String,
+    pub to: String,
+    pub guard: String,
+    pub taken: bool,
+}
+
+/// What a search found, a file of `python -m hilspy.fuzz --output`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Report {
+    pub ecu: String,
+    pub runs: u64,
+    pub frames: u64,
+    pub transitions: Vec<Taken>,
+    pub differences: Vec<Difference>,
 }
 
 type Snapshot = (System, BTreeMap<String, Chart>);
@@ -81,6 +125,12 @@ pub struct Store {
     /// The name of the log file shown instead of a run.
     pub log_file: RwSignal<Option<String>>,
 
+    /// What a search found, as it is and as the page reads it.
+    pub report: RwSignal<Option<(Value, Report)>>,
+    /// The difference of it that is on show.
+    pub difference: RwSignal<Option<usize>>,
+    /// What the server is doing, while it does.
+    pub busy: RwSignal<Option<&'static str>>,
     pub panel: RwSignal<Panel>,
     pub signals_tab: RwSignal<bool>,
     pub notice: RwSignal<Option<String>>,
@@ -129,6 +179,9 @@ impl Store {
             version: RwSignal::default(),
             cursor: RwSignal::default(),
             log_file: RwSignal::default(),
+            report: RwSignal::default(),
+            difference: RwSignal::default(),
+            busy: RwSignal::default(),
             panel: RwSignal::new(Panel::Timeline),
             signals_tab: RwSignal::default(),
             notice: RwSignal::default(),
@@ -153,7 +206,7 @@ impl Store {
 
     pub fn model_of(&self, ecu: &str) -> Option<String> {
         self.system
-            .with(|s| s.ecus.get(ecu).map(|e| e.model.clone()))
+            .with(|s| ecu_of(s, ecu).map(|e| e.model.clone()))
     }
 
     pub fn model(&self) -> Option<String> {
@@ -182,7 +235,14 @@ impl Store {
 
     pub fn ecu_names(&self) -> Memo<Vec<String>> {
         let system = self.system;
-        Memo::new(move |_| system.with(|s| s.ecus.keys().cloned().collect()))
+        Memo::new(move |_| {
+            system.with(|s| {
+                let references = s.compare.keys().map(|n| format!("{n}{REFERENCE_SUFFIX}"));
+                let mut all: Vec<_> = s.ecus.keys().cloned().chain(references).collect();
+                all.sort();
+                all
+            })
+        })
     }
 
     /// Whether the chart shown is a file of its own, not a part of an FMU.
@@ -276,7 +336,7 @@ impl Store {
     fn restore(&self, (system, charts): Snapshot) {
         self.selection.set(Selection::Nothing);
         if let Some(e) = self.ecu.get_untracked() {
-            if !system.ecus.contains_key(&e) {
+            if ecu_of(&system, &e).is_none() {
                 self.ecu.set(None);
             }
         }
@@ -330,7 +390,7 @@ impl Store {
             .charts
             .get_untracked()
             .into_iter()
-            .filter(|(m, _)| is_chart(m) && system.ecus.values().any(|e| e.model == *m))
+            .filter(|(m, _)| is_chart(m) && uses(&system, m))
             .collect();
         match api::post("/api/save", &json!({"system": system, "charts": charts})).await {
             Ok(()) => {
@@ -377,7 +437,7 @@ impl Store {
             .problems
             .get_untracked()
             .into_keys()
-            .find(|m| system.ecus.values().any(|e| e.model == *m));
+            .find(|m| uses(&system, m));
         if let Some(m) = bad {
             self.panel.set(Panel::Problems);
             return self.fail(format!("{m} has problems: see below"));
@@ -440,6 +500,7 @@ impl Store {
     pub fn close_log(&self) {
         self.loaded.set_value(None);
         self.log_file.set(None);
+        self.difference.set(None);
         self.cursor.set(None);
         self.version.update(|v| *v += 1);
     }
@@ -460,16 +521,124 @@ impl Store {
         }
         let end = trace.end;
         self.loaded.set_value(Some(trace));
+        self.difference.set(None);
         self.log_file.set(Some(name));
         self.cursor.set(Some(end));
         self.version.update(|v| *v += 1);
+    }
+
+    /// Read a file of `python -m hilspy.fuzz --output`.
+    pub fn open_report(self, name: &str, text: &str) {
+        let report = serde_json::from_str(text).map_err(|e| e.to_string());
+        match report {
+            Ok(r) => self.take_report(r),
+            Err(e) => self.fail(format!("{name}: {e}")),
+        }
+    }
+
+    fn take_report(self, report: Value) {
+        let read: Report = match serde_json::from_value(report.clone()) {
+            Ok(r) => r,
+            Err(_) => {
+                return self.fail("this is no report of a system file (python -m hilspy.fuzz)")
+            }
+        };
+        let compared = |s: &System| s.compare.contains_key(&read.ecu);
+        if !self.system.with_untracked(compared) {
+            return self.fail(format!("this system does not compare an ECU {}", read.ecu));
+        }
+        let any = !read.differences.is_empty();
+        self.close_log();
+        self.report.set(Some((report, read)));
+        self.panel.set(Panel::Differences);
+        if any {
+            spawn_local(self.show_difference(0));
+        }
+    }
+
+    /// Look for inputs with which `ecu` is not as its reference.
+    pub async fn search(self, ecu: String, seconds: f64, seed: u64) {
+        if self.dirty.get_untracked() && !self.save().await {
+            return;
+        }
+        self.busy.set(Some("Searching…"));
+        let body = json!({"ecu": ecu, "seconds": seconds, "seed": seed});
+        let answer = api::ask("/api/fuzz", &body).await;
+        self.busy.set(None);
+        match answer {
+            Ok(r) => self.take_report(r),
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Run the inputs of a difference again and show it at its moment.
+    pub async fn show_difference(self, index: usize) {
+        #[derive(Deserialize)]
+        struct Answer {
+            trace: String,
+            failed: Vec<Value>,
+        }
+        let Some((report, read)) = self.report.get_untracked() else {
+            return;
+        };
+        if self.busy.get_untracked().is_some() || (self.dirty.get_untracked() && !self.save().await)
+        {
+            return;
+        }
+        self.busy.set(Some("Running it again…"));
+        let body = json!({"ecu": read.ecu, "difference": report["differences"][index]});
+        let answer = api::ask::<Answer>("/api/replay", &body).await;
+        self.busy.set(None);
+        let answer = match answer {
+            Ok(a) => a,
+            Err(e) => return self.fail(e),
+        };
+        self.open_log(format!("difference {}", index + 1), &answer.trace);
+        self.difference.set(Some(index));
+        self.cursor.set(Some(read.differences[index].at));
+        self.select_ecu(Some(format!("{}{REFERENCE_SUFFIX}", read.ecu)));
+        if answer.failed.is_empty() {
+            self.fail("There is no difference with these inputs any more");
+        }
+    }
+
+    /// The name that a value table has for a number, and the unit.
+    pub fn named(
+        &self,
+        message: &str,
+        signal: &str,
+        v: &Value,
+    ) -> Option<(Option<String>, String)> {
+        self.networks.with(|n| {
+            let networks = n.values().filter_map(|n| n.network.as_ref());
+            let s = networks
+                .flat_map(|n| &n.messages)
+                .find(|m| m.name == message)?
+                .signals
+                .iter()
+                .find(|s| s.name == signal)?;
+            let value = v.as_i64();
+            let choice = s.choices.iter().find(|c| Some(c.value) == value);
+            Some((choice.map(|c| c.name.clone()), s.unit.clone()))
+        })
+    }
+
+    /// The value of a signal (`Message.Signal`) with its name, if it has one.
+    pub fn show_signal(&self, signal: &str, v: &Value) -> String {
+        let named = signal
+            .split_once('.')
+            .and_then(|(m, s)| self.named(m, s, v)?.0);
+        match named {
+            Some(name) => format!("{name} ({})", show(signal, v)),
+            None => show(signal, v),
+        }
     }
 
     /// Networks the ECU is connected to.
     pub fn networks_of(&self, ecu: &str) -> Vec<Network> {
         let buses: Vec<String> = self.system.with(|s| {
             s.ecus
-                .get(ecu)
+                .get(own_name(ecu))
                 .map(|e| s.buses_of(e).into_iter().map(Into::into).collect())
                 .unwrap_or_default()
         });
@@ -498,6 +667,30 @@ impl Store {
             self.selection.set(Selection::Transition(event.transition));
         }
     }
+}
+
+/// The ECU whose place in the network one has: a reference has its ECU's.
+pub fn own_name(name: &str) -> &str {
+    name.strip_suffix(REFERENCE_SUFFIX).unwrap_or(name)
+}
+
+/// An ECU, or the reference of one by its name in the trace.
+pub fn ecu_of<'a>(system: &'a System, name: &str) -> Option<&'a Ecu> {
+    let reference = || {
+        let of = name.strip_suffix(REFERENCE_SUFFIX)?;
+        Some(&system.compare.get(of)?.reference)
+    };
+    system.ecus.get(name).or_else(reference)
+}
+
+/// Whether a model is one of the system's.
+fn uses(system: &System, model: &str) -> bool {
+    let references = system.compare.values().map(|c| &c.reference);
+    system
+        .ecus
+        .values()
+        .chain(references)
+        .any(|e| e.model == model)
 }
 
 /// The variable of a chart for a signal of a bus.

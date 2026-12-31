@@ -11,7 +11,7 @@
 //! numbers written in the chart ([`Chart::numbers`]).
 
 mod chart;
-mod pair;
+mod compare;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -20,6 +20,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Seek, Write};
+use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 use hilspy_chart::Chart;
@@ -29,8 +30,8 @@ use libafl::executors::{Executor, ExitKind, HasObservers};
 use libafl::feedbacks::{ConstFeedback, MaxMapFeedback};
 use libafl::inputs::{BytesInput, HasTargetBytes};
 use libafl::mutators::{havoc_mutations, HavocScheduledMutator, MutationResult, Mutator};
-use libafl::observers::{CanTrack, ExplicitTracking, HitcountsMapObserver, StdMapObserver};
-use libafl::schedulers::{IndexesLenTimeMinimizerScheduler, QueueScheduler};
+use libafl::observers::{HitcountsMapObserver, StdMapObserver};
+use libafl::schedulers::QueueScheduler;
 use libafl::stages::StdMutationalStage;
 use libafl::state::{HasCorpus, HasMaxSize, HasRand, StdState};
 use libafl::{Evaluator, Fuzzer, StdFuzzer};
@@ -47,7 +48,7 @@ use crate::error::{Error, Result};
 use crate::value::{from_json, to_json, Value};
 
 pub use chart::{explore, replay};
-pub use pair::{contrast, replay_contrast};
+pub use compare::{contrast, replay_contrast};
 
 /// Bytes of a [`Change`], and the most changes of a run.
 const CHANGE: usize = 5;
@@ -56,7 +57,8 @@ const MAX_CHANGES: usize = 64;
 /// not fit shares places.
 const MAP: usize = 1 << 13;
 
-/// How to search; as JSON, all optional.
+/// How to search; as JSON, all optional. The same `seed` and `runs` find the
+/// same, if `seconds` does not end it first.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Search {
@@ -558,13 +560,16 @@ impl<S: HasRand> Mutator<BytesInput, S> for PutIn {
     }
 }
 
-type Map8 = ExplicitTracking<HitcountsMapObserver<StdMapObserver<'static, u8, false>>, true, false>;
+type Map8 = HitcountsMapObserver<StdMapObserver<'static, u8, false>>;
 
 /// What the inputs are for: a chart, or an ECU beside its reference.
 trait Subject {
-    /// Whether to stop when nothing new has shown for as long as it took
-    /// until then.
+    /// Whether to stop when nothing new has shown for as many runs as it took
+    /// until then, and some more.
     const SETTLES: bool = false;
+    /// How often at most an input is changed, in either way, before it is the
+    /// next one's turn.
+    const TRIES: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 
     fn inputs(&self) -> &Inputs;
 
@@ -597,7 +602,8 @@ struct Target<'a, T> {
     subject: &'a mut T,
     observers: (Map8, ()),
     end: Instant,
-    left: u64,
+    runs: u64,
+    most: u64,
     found: Found,
     error: Option<Error>,
 }
@@ -605,7 +611,7 @@ struct Target<'a, T> {
 impl<T: Subject> Target<'_, T> {
     /// Whether there is nothing more to do, or no time for it.
     fn is_done(&self) -> bool {
-        self.left == 0
+        self.runs >= self.most
             || self.error.is_some()
             || self.subject.is_complete(&self.found)
             || Instant::now() >= self.end
@@ -636,7 +642,7 @@ impl<EM, S, T: Subject, Z> Executor<EM, BytesInput, S, Z> for Target<'_, T> {
         if self.is_done() {
             return Ok(ExitKind::Ok);
         }
-        self.left -= 1;
+        self.runs += 1;
         let changes = self
             .subject
             .inputs()
@@ -672,11 +678,12 @@ fn look_for(
     let map = StdMapObserver::owned("run", vec![0; MAP + COVER]);
     let mut target = Target {
         subject,
-        observers: tuple_list!(HitcountsMapObserver::new(map).track_indices()),
+        observers: tuple_list!(HitcountsMapObserver::new(map)),
         end: now
             .checked_add(time)
             .unwrap_or(now + Duration::from_secs(1 << 30)),
-        left: search.runs.unwrap_or(u64::MAX),
+        runs: 0,
+        most: search.runs.unwrap_or(u64::MAX),
         found: Found::new(),
         error: None,
     };
@@ -703,21 +710,18 @@ fn fuzz<T: Subject>(
         &mut objective,
     )?;
     state.set_max_size(CHANGE * MAX_CHANGES);
-    let mut fuzzer = StdFuzzer::new(
-        IndexesLenTimeMinimizerScheduler::new(&target.observers.0, QueueScheduler::new()),
-        feedback,
-        objective,
-    );
+    // Not by how long they took: a search with the same seed does the same.
+    let mut fuzzer = StdFuzzer::new(QueueScheduler::new(), feedback, objective);
     let put_in = PutIn::new(target.subject.inputs());
     let mut stages = tuple_list!(
-        StdMutationalStage::new(HavocScheduledMutator::with_max_stack_pow(
-            havoc_mutations(),
-            3
-        )),
-        StdMutationalStage::new(HavocScheduledMutator::with_max_stack_pow(
-            tuple_list!(put_in),
-            2
-        ))
+        StdMutationalStage::with_max_iterations(
+            HavocScheduledMutator::with_max_stack_pow(havoc_mutations(), 3),
+            T::TRIES
+        ),
+        StdMutationalStage::with_max_iterations(
+            HavocScheduledMutator::with_max_stack_pow(tuple_list!(put_in), 2),
+            T::TRIES
+        )
     );
     let mut events = NopEventManager::new();
     // Nothing happens for a while.
@@ -726,14 +730,13 @@ fn fuzz<T: Subject>(
     for input in first {
         fuzzer.evaluate_input(&mut state, target, &mut events, &input)?;
     }
-    let begin = Instant::now();
-    let mut last = (0, Duration::ZERO);
+    let mut last = (0, 0);
     while !target.is_done() {
         fuzzer.fuzz_one(&mut stages, target, &mut state, &mut events)?;
         if state.corpus().count() > last.0 {
-            last = (state.corpus().count(), begin.elapsed());
+            last = (state.corpus().count(), target.runs);
         }
-        if T::SETTLES && begin.elapsed() > last.1 * 2 + Duration::from_millis(500) {
+        if T::SETTLES && target.runs > last.1 * 2 + 2000 {
             break;
         }
     }

@@ -240,6 +240,7 @@ textarea { font-family: var(--mono); font-size: 12px; resize: vertical; display:
 .labels > div { display: flex; justify-content: space-between; gap: 8px; align-items: center;
   padding-right: 10px; white-space: nowrap; }
 .labels span { overflow: hidden; text-overflow: ellipsis; color: var(--quiet); }
+.labels .tall span { white-space: normal; overflow-wrap: anywhere; }
 .labels b { font-variant-numeric: tabular-nums; }
 .plots { cursor: crosshair; touch-action: pan-y; overflow: hidden; }
 .plots svg { display: block; }
@@ -251,6 +252,10 @@ textarea { font-family: var(--mono); font-size: 12px; resize: vertical; display:
 .plots .tick { text-anchor: middle; }
 .plots .hover-time { fill: var(--ink); paint-order: stroke; stroke: var(--surface); stroke-width: 6px; }
 .plots .plot path { fill: none; stroke: var(--c1); stroke-width: 2; stroke-linejoin: round; }
+.plots .plot path.reference { stroke: var(--c2); stroke-width: 4; stroke-dasharray: 7 5; }
+.plots .apart { fill: color-mix(in srgb, var(--critical) 16%, transparent); }
+.plots .failed { stroke: var(--critical); stroke-width: 1.5; }
+.labels b.differs { color: var(--critical); }
 .plots .scale { paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }
 /* Tinted, with the colour itself as the border: the name on it stays readable. */
 .span rect { fill: color-mix(in srgb, var(--c) 30%, var(--surface)); stroke: var(--c); }
@@ -274,6 +279,18 @@ td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .problems { list-style: none; margin: 0; padding: 6px 10px; }
 .problems button { border: 0; background: none; text-align: left; white-space: normal; }
 .problems button::before { content: "⚠ "; color: var(--critical); }
+.differences { display: grid; grid-template-columns: 340px minmax(0, 1fr); }
+.differences > ul { list-style: none; margin: 0; padding: 0 0 8px 10px; }
+.differences > ul > li { padding: 5px 8px; border-left: 3px solid transparent; }
+.differences > ul > li.on { border-color: var(--critical); background: var(--raised); }
+.differences > ul button { border: 0; padding: 0; background: none; text-align: left;
+  white-space: normal; font-weight: 600; }
+.differences ol { list-style: none; margin: 2px 0 0; padding: 0; color: var(--quiet); }
+.differences time { display: inline-block; min-width: 48px; font-variant-numeric: tabular-nums; }
+.legend { display: flex; gap: 16px; margin: 0; padding: 4px 10px 0; color: var(--quiet); }
+.legend span::before { content: ""; display: inline-block; width: 22px; margin-right: 6px;
+  vertical-align: middle; border-top: 2px solid var(--c1); }
+.legend .reference::before { border-top: 4px dashed var(--c2); }
 
 @media (max-width: 900px) {
   .body { grid-template-columns: 110px minmax(0, 1fr) 240px; }

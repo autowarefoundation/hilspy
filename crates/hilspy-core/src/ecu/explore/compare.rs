@@ -7,6 +7,8 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -14,6 +16,7 @@ use std::time::{Duration, Instant};
 use hilspy_chart::{
     is_chart, Causality, Chart, Logging, System, NEVER, REFERENCE_SUFFIX, RX_AGE, TX_ENABLE,
 };
+use libafl_bolts::HasLen;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -130,6 +133,8 @@ struct Pair {
     senders: Vec<Sender>,
     watch: Watch,
     current: Current,
+    /// Where to write what the two do.
+    trace: Option<File>,
     runs: u64,
     frames: i64,
     thorough: bool,
@@ -281,6 +286,7 @@ impl Pair {
             senders,
             watch,
             current: Current(File::create(current)?),
+            trace: None,
             runs: 0,
             frames: 0,
             thorough: search.thorough,
@@ -359,6 +365,9 @@ fn limits(network: Option<&Database>, message: &str, signal: &str) -> Limits {
 }
 
 impl Subject for Pair {
+    /// A run is slow: with more, the time ends before each had its turn.
+    const TRIES: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+
     fn inputs(&self) -> &Inputs {
         &self.inputs
     }
@@ -372,7 +381,11 @@ impl Subject for Pair {
         self.runs += 1;
         self.current.write(&self.inputs, changes, self.runs)?;
         let clock = Clock::new(0.0)?;
-        let ecus = Ecus::new(self.system.clone(), self.dir.clone(), Level::Results)?;
+        let level = match self.trace {
+            Some(_) => Level::All,
+            None => Level::Results,
+        };
+        let ecus = Ecus::new(self.system.clone(), self.dir.clone(), level)?;
         let mut cover = ecus.reference(|fmu| fmu.cover()).flatten();
         // Before the ECUs: what is sent at 0 is there in their first step.
         let mut lines = self.open(&clock)?;
@@ -414,6 +427,9 @@ impl Subject for Pair {
                 clock.advance_to((now + step) as f64 * 1e-9)?;
                 let mut why = None;
                 while let Some(packet) = ecus.recv(Some(Duration::ZERO))? {
+                    if let Some(trace) = &mut self.trace {
+                        trace.write_all(&packet.data)?;
+                    }
                     let (name, fields) = json::parse(&packet.data)?;
                     let field = |name: &str| fields.iter().find(|(n, _)| n == name).map(|f| &f.1);
                     let text = |name: &str| match field(name) {
@@ -590,7 +606,7 @@ pub fn contrast(path: &Path, ecu: Option<&str>, search: &Search, current: &Path)
     )?;
     let alone = Search {
         seconds: search.seconds * ALONE,
-        runs: search.runs.map(|n| n.saturating_mul(20)),
+        runs: search.runs.map(|n| n.saturating_mul(5)),
         ..search.clone()
     };
     let mut reference = Alone {
@@ -598,11 +614,14 @@ pub fn contrast(path: &Path, ecu: Option<&str>, search: &Search, current: &Path)
         fmu,
         pair: &mut pair,
     };
-    let (_, first) = look_for(&mut reference, &alone, Vec::new())?;
+    let begin = Instant::now();
+    let (_, mut first) = look_for(&mut reference, &alone, Vec::new())?;
+    // Only those are kept that do something new: of many alike the shortest.
+    first.sort_by_key(HasLen::len);
     pair.watch.taken.fill(false);
     pair.runs = 0;
     let rest = Search {
-        seconds: search.seconds * (1.0 - ALONE),
+        seconds: (search.seconds - begin.elapsed().as_secs_f64()).max(0.0),
         ..search.clone()
     };
     let (found, _) = look_for(&mut pair, &rest, first)?;
@@ -662,12 +681,14 @@ struct Recorded {
 /// Run the ECU and its reference again with the inputs of a `report` (JSON)
 /// of [`contrast`]: as [`replay`](super::replay), a JSON object with the
 /// number of runs `replayed` and what `failed`. No run may have a difference,
-/// whichever it had.
+/// whichever it had. What the two do is written to the file `trace`, as the
+/// JSON lines of `ecu://`; each run begins at 0 again.
 pub fn replay_contrast(
     path: &Path,
     ecu: Option<&str>,
     report: &str,
     current: &Path,
+    trace: Option<&Path>,
 ) -> Result<String> {
     let report: Report = serde_json::from_str(report).map_err(|e| config("the report", e))?;
     if report.differences.is_empty() {
@@ -675,6 +696,7 @@ pub fn replay_contrast(
     }
     let ecu = ecu.or(report.ecu.as_deref());
     let (mut pair, _) = Pair::new(path, ecu, &Search::default(), current)?;
+    pair.trace = trace.map(File::create).transpose()?;
     let mut failed = Vec::new();
     for d in &report.differences {
         let changes = pair.inputs.read(&d.inputs, d.until)?;

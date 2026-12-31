@@ -10,9 +10,31 @@ use serde_json::Value;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::store::{store, Panel, Selection, Store};
+use crate::store::{store, Difference, Panel, Selection, Store};
 use crate::trace::{is_never, show, Trace};
-use hilspy_chart::{Causality, NO_STATE};
+use hilspy_chart::{Causality, NO_STATE, REFERENCE_SUFFIX, RX_AGE, TX_ENABLE};
+
+/// Read the file chosen in an input.
+fn read_file(store: Store, e: &web_sys::Event, take: fn(Store, String, String)) {
+    let Some(input) = e
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    let Some(file) = input.files().and_then(|f| f.get(0)) else {
+        return;
+    };
+    spawn_local(async move {
+        let name = file.name();
+        match wasm_bindgen_futures::JsFuture::from(file.text()).await {
+            Ok(text) => take(store, name, text.as_string().unwrap_or_default()),
+            Err(_) => store.fail(format!("cannot read {name}")),
+        }
+        // The same file can be chosen again.
+        input.set_value("");
+    });
+}
 
 #[component]
 pub fn Watch() -> impl IntoView {
@@ -37,29 +59,6 @@ pub fn Watch() -> impl IntoView {
             </button>
         }
     };
-    let open = move |e: web_sys::Event| {
-        let Some(input) = e
-            .target()
-            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-        else {
-            return;
-        };
-        let file = input.files().and_then(|f| f.get(0));
-        // The same file can be chosen again.
-        let reset = move || input.set_value("");
-        if let Some(file) = file {
-            spawn_local(async move {
-                let name = file.name();
-                match wasm_bindgen_futures::JsFuture::from(file.text()).await {
-                    Ok(text) => {
-                        store.open_log(name, &text.as_string().unwrap_or_default());
-                    }
-                    Err(_) => store.fail(format!("cannot read {name}")),
-                }
-                reset();
-            });
-        }
-    };
     view! {
         <section class="watch">
             <nav role="tablist">
@@ -67,10 +66,13 @@ pub fn Watch() -> impl IntoView {
                 {tab(Panel::Log, "Log")}
                 {tab(Panel::Frames, "Bus messages")}
                 {tab(Panel::Problems, "Problems")}
+                <Show when=move || store.system.with(|s| !s.compare.is_empty())>
+                    {tab(Panel::Differences, "Differences")}
+                </Show>
                 <span class="space"></span>
                 <label class="button" title="Show a log saved earlier (JSON lines)">
                     "Open log…"
-                    <input type="file" accept=".jsonl,.json,.log" on:change=open/>
+                    <input type="file" accept=".jsonl,.json,.log" on:change=move |e| read_file(store, &e, |store, name, text| store.open_log(name, &text))/>
                 </label>
                 <a class="button" href="/api/log" download="ecus.jsonl"
                     title="Everything kept of the last run, as JSON lines">"Save log"</a>
@@ -81,6 +83,7 @@ pub fn Watch() -> impl IntoView {
                     Panel::Log => view! { <Log/> }.into_any(),
                     Panel::Frames => view! { <Messages/> }.into_any(),
                     Panel::Problems => view! { <Problems/> }.into_any(),
+                    Panel::Differences => view! { <Differences/> }.into_any(),
                 }}
             </div>
         </section>
@@ -99,6 +102,8 @@ struct Row {
     /// The names of the states, in the order of their colours; empty: a
     /// plotted number.
     states: Vec<String>,
+    /// A signal that the ECU sends, beside its reference's.
+    compared: bool,
 }
 
 impl Row {
@@ -111,6 +116,9 @@ impl Row {
     }
 
     fn label(&self) -> String {
+        if self.compared {
+            return format!("{} ⇄ {}", self.ecu, self.variable);
+        }
         match self.variable.strip_prefix("state") {
             Some("") => self.ecu.clone(),
             Some(s) if s.starts_with('.') => format!("{} › {}", self.ecu, &s[1..]),
@@ -119,7 +127,7 @@ impl Row {
     }
 }
 
-/// The states of every ECU, then the plotted signals.
+/// The states of every ECU, then what is compared, then the plotted signals.
 fn rows(trace: &Trace, plotted: &BTreeSet<(String, String)>) -> Vec<Row> {
     let mut lanes = Vec::new();
     let mut plots = Vec::new();
@@ -131,6 +139,7 @@ fn rows(trace: &Trace, plotted: &BTreeSet<(String, String)>) -> Vec<Row> {
                 variable: v.name.clone(),
                 unit: v.unit.clone(),
                 states,
+                compared: false,
             };
             if v.is_state() {
                 lanes.push(row);
@@ -139,6 +148,19 @@ fn rows(trace: &Trace, plotted: &BTreeSet<(String, String)>) -> Vec<Row> {
             }
         }
     }
+    // Those that differ; of a run without differences all.
+    let compared = trace.compared();
+    let any = !trace.different.is_empty();
+    let compared = compared
+        .into_iter()
+        .filter(|(ecu, signal)| !any || trace.is_different(ecu, signal));
+    lanes.extend(compared.map(|(ecu, variable)| Row {
+        ecu,
+        variable,
+        unit: String::new(),
+        states: Vec::new(),
+        compared: true,
+    }));
     lanes.extend(plots);
     lanes
 }
@@ -212,29 +234,19 @@ fn mark(s: &Scale, t: f64, height: f64, class: &'static str) -> impl IntoView + 
     view! { <line class=class x1=x x2=x y1="0" y2=height/> }
 }
 
-/// A number over time, held between its changes.
-fn draw_plot(trace: &Trace, row: &Row, y: f64, s: &Scale) -> impl IntoView {
-    let series = trace.series(&row.ecu, &row.variable);
+/// The part of a series that is on show, as numbers.
+fn points(series: &[(f64, Value)], variable: &str, s: &Scale) -> Vec<(f64, f64)> {
     let first = series.partition_point(|p| p.0 <= s.from).saturating_sub(1);
     let last = series.partition_point(|p| p.0 <= s.to);
-    let points: Vec<(f64, f64)> = series[first.min(last)..last]
+    series[first.min(last)..last]
         .iter()
-        .filter(|(_, v)| !is_never(&row.variable, v))
+        .filter(|(_, v)| !is_never(variable, v))
         .filter_map(|(t, v)| Some((t.max(s.from), number(v)?)))
-        .collect();
-    let (mut low, mut high) = points.iter().fold((f64::MAX, f64::MIN), |(l, h), (_, v)| {
-        (l.min(*v), h.max(*v))
-    });
-    if points.is_empty() {
-        (low, high) = (0.0, 1.0);
-    }
-    let (shown_low, shown_high) = (low, high);
-    if high - low < 1e-9 {
-        low -= 1.0;
-        high += 1.0;
-    }
-    let (top, bottom) = (y + 6.0, y + PLOT - 6.0);
-    let py = |v: f64| bottom - (v - low) / (high - low) * (bottom - top);
+        .collect()
+}
+
+/// The line of a number held between its changes, until `end`.
+fn path_of(points: &[(f64, f64)], end: f64, s: &Scale, py: impl Fn(f64) -> f64) -> String {
     let mut path = String::new();
     let mut i = 0;
     let mut before: Option<f64> = None;
@@ -264,19 +276,130 @@ fn draw_plot(trace: &Trace, row: &Row, y: f64, s: &Scale) -> impl IntoView {
         i = j;
     }
     if let Some(b) = before {
-        let _ = write!(path, "L{:.1} {:.1}", s.x(s.to.min(trace.end)), py(b));
+        let _ = write!(path, "L{:.1} {:.1}", s.x(end), py(b));
     }
+    path
+}
+
+/// Where two numbers held between their changes are not the same.
+fn apart(a: &[(f64, f64)], b: &[(f64, f64)], end: f64) -> Vec<(f64, f64)> {
+    let at = |p: &[(f64, f64)], t: f64| {
+        let i = p.partition_point(|x| x.0 <= t).checked_sub(1)?;
+        Some(p[i].1)
+    };
+    let mut times: Vec<f64> = a.iter().chain(b).map(|p| p.0).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    times.push(end);
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for w in times.windows(2) {
+        if at(a, w[0]) == at(b, w[0]) {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.1 == w[0] => last.1 = w[1],
+            _ => out.push((w[0], w[1])),
+        }
+    }
+    out
+}
+
+/// A number over time; of a compared signal the reference's beside it.
+fn draw_plot(store: Store, trace: &Trace, row: &Row, y: f64, s: &Scale) -> impl IntoView {
+    let (own, reference) = if row.compared {
+        let reference = format!("{}{REFERENCE_SUFFIX}", row.ecu);
+        (
+            trace.sent(&row.ecu, &row.variable),
+            trace.sent(&reference, &row.variable),
+        )
+    } else {
+        (trace.series(&row.ecu, &row.variable), Default::default())
+    };
+    let own = points(own, &row.variable, s);
+    let reference = points(reference, &row.variable, s);
+    let end = s.to.min(trace.end);
+    let (mut low, mut high) = own
+        .iter()
+        .chain(&reference)
+        .fold((f64::MAX, f64::MIN), |(l, h), (_, v)| {
+            (l.min(*v), h.max(*v))
+        });
+    let empty = own.is_empty() && reference.is_empty();
+    if empty {
+        (low, high) = (0.0, 1.0);
+    }
+    let (shown_low, shown_high) = (low, high);
+    if high - low < 1e-9 {
+        low -= 1.0;
+        high += 1.0;
+    }
+    let (top, bottom) = (y + 6.0, y + PLOT - 6.0);
+    let py = |v: f64| bottom - (v - low) / (high - low) * (bottom - top);
+    // Whole numbers are so in the trace, too: a value table knows only them.
+    let text = |v: f64| {
+        let v = match v {
+            v if v.fract() == 0.0 && v.abs() < 1e15 => Value::from(v as i64),
+            v => Value::from(v),
+        };
+        match row.compared {
+            true => store.show_signal(&row.variable, &v),
+            false => show(&row.variable, &v),
+        }
+    };
+    let apart = if row.compared {
+        apart(&own, &reference, end)
+    } else {
+        Vec::new()
+    };
     view! {
         <g class="plot">
+            {apart.into_iter().map(|(from, to)| view! {
+                <rect class="apart" x=s.x(from) width=(s.x(to) - s.x(from)).max(2.0)
+                    y=y + 1.0 height=PLOT - 2.0/>
+            }).collect_view()}
             <line class="grid" x1="0" x2=s.width y1=bottom y2=bottom/>
-            <path d=path/>
-            {(!points.is_empty()).then(|| view! {
-                <text class="scale" x="4" y=top + 6.0>{show(&row.variable, &Value::from(shown_high))}</text>
+            {row.compared.then(|| view! {
+                <path class="reference" d=path_of(&reference, end, s, py)/>
+            })}
+            <path d=path_of(&own, end, s, py)/>
+            {(!empty).then(|| view! {
+                <text class="scale" x="4" y=top + 6.0>{text(shown_high)}</text>
                 {(shown_high - shown_low > 1e-9).then(|| view! {
-                    <text class="scale" x="4" y=bottom - 2.0>{show(&row.variable, &Value::from(shown_low))}</text>
+                    <text class="scale" x="4" y=bottom - 2.0>{text(shown_low)}</text>
                 })}
             })}
         </g>
+    }
+}
+
+/// What is seen of a row at `t`, and whether that is a difference.
+fn value_at(store: Store, trace: &Trace, row: &Row, t: f64) -> (String, bool) {
+    if !row.compared {
+        let v = trace.value(&row.ecu, &row.variable, t);
+        return (v.map(|v| show(&row.variable, v)).unwrap_or_default(), false);
+    }
+    let at = |ecu: &str| {
+        let series = trace.sent(ecu, &row.variable);
+        let i = series.partition_point(|p| p.0 <= t + 1e-9).checked_sub(1)?;
+        Some(series[i].1.clone())
+    };
+    let (own, reference) = (at(&row.ecu), at(&format!("{}{REFERENCE_SUFFIX}", row.ecu)));
+    let text = |v: &Option<Value>| match v {
+        Some(v) => store.show_signal(&row.variable, v),
+        None => "–".to_owned(),
+    };
+    match own == reference {
+        true => (text(&own), false),
+        false => (format!("{} ≠ {}", text(&own), text(&reference)), true),
+    }
+}
+
+/// The input of the reference that an input of a report is.
+fn input_of(name: &str) -> String {
+    match name.strip_suffix(TX_ENABLE) {
+        // One that is not sent is seen by its age.
+        Some(message) if message.ends_with('.') => format!("{message}{RX_AGE}"),
+        _ => name.to_owned(),
     }
 }
 
@@ -329,8 +452,27 @@ fn Timeline() -> impl IntoView {
             width: width.get(),
         }
     });
+    // All of a difference is on show: it is short.
+    Effect::new(move |_| {
+        let is_short = store.difference.with(Option::is_some);
+        span.set((!is_short).then_some(20.0));
+        chosen.set(None);
+    });
     let plotted = Memo::new(move |_| {
         chosen.get().unwrap_or_else(|| {
+            if let Some(d) = store.difference.get() {
+                // The inputs that lead to it.
+                return store.report.with(|r| {
+                    let Some((_, r)) = r else {
+                        return BTreeSet::new();
+                    };
+                    let inputs = r.differences.get(d).map_or(&[][..], |d| &d.inputs);
+                    let names = inputs.iter().flat_map(|i| i.set.keys());
+                    names
+                        .map(|n| (format!("{}{REFERENCE_SUFFIX}", r.ecu), input_of(n)))
+                        .collect()
+                });
+            }
             // The first number each ECU gives out.
             store.with_trace(|t| {
                 t.ecus
@@ -399,7 +541,8 @@ fn Timeline() -> impl IntoView {
     view! {
         <div class="filters">
             <label>"Window "
-                <select on:change:target=move |e| span.set(e.target().value().parse().ok())>
+                <select on:change:target=move |e| span.set(e.target().value().parse().ok())
+                    prop:value=move || span.get().map_or("all".to_owned(), |s| s.to_string())>
                     {[("5", "5 s"), ("20", "20 s"), ("60", "1 min"), ("300", "5 min"), ("all", "all")]
                         .map(|(v, name)| view! {
                             <option value=v selected=v == "20">{name}</option>
@@ -434,13 +577,12 @@ fn Timeline() -> impl IntoView {
                     {move || {
                         let t = hover.get().unwrap_or_else(|| store.now());
                         all_rows.get().into_iter().map(|r| {
-                            let v = store.with_trace(|x| {
-                                x.value(&r.ecu, &r.variable, t).map(|v| show(&r.variable, v))
-                            });
+                            let (v, differs) = store.with_trace(|x| value_at(store, x, &r, t));
                             view! {
-                                <div style:height=format!("{}px", r.height()) title=r.label()>
+                                <div style:height=format!("{}px", r.height()) title=r.label()
+                                    class:tall=r.states.is_empty()>
                                     <span>{r.label()}</span>
-                                    <b>{v.unwrap_or_default()}" "<small>{r.unit.clone()}</small></b>
+                                    <b class:differs=differs>{v}" "<small>{r.unit.clone()}</small></b>
                                 </div>
                             }
                         }).collect_view()
@@ -461,18 +603,27 @@ fn Timeline() -> impl IntoView {
                             .map(|i| i as f64 * step)
                             .take_while(|t| *t <= s.to)
                             .collect();
-                        let digits = if step < 1.0 { 1 } else { 0 };
+                        let digits = (-step.log10().floor()).max(0.0) as usize;
                         let mut y = 0.0;
                         let drawn = store.with_trace(|t| {
                             rows.iter().map(|r| {
                                 let at = y;
                                 y += r.height();
                                 if r.states.is_empty() {
-                                    draw_plot(t, r, at, &s).into_any()
+                                    draw_plot(store, t, r, at, &s).into_any()
                                 } else {
                                     draw_lane(t, r, at, &s).into_any()
                                 }
                             }).collect_view()
+                        });
+                        // Where an ECU failed or stopped being as its reference.
+                        let problems: BTreeSet<i64> = store.with_trace(|t| {
+                            t.log
+                                .iter()
+                                .filter(|e| ["mismatch", "error"].contains(&e.category.as_str()))
+                                .filter(|e| e.t >= s.from && e.t <= s.to)
+                                .map(|e| s.x(e.t).round() as i64)
+                                .collect()
                         });
                         view! {
                             <svg width=s.width height=height + AXIS>
@@ -483,6 +634,9 @@ fn Timeline() -> impl IntoView {
                                     </text>
                                 }).collect_view()}
                                 {drawn}
+                                {problems.into_iter().map(|x| view! {
+                                    <line class="failed" x1=x x2=x y1="0" y2=height/>
+                                }).collect_view()}
                                 // On their own: the pointer moves more often than the rest.
                                 {move || store.cursor.get()
                                     .filter(|t| *t >= s.from && *t <= s.to)
@@ -614,26 +768,6 @@ fn Messages() -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     };
-    // A value table's name for a number.
-    let named = move |bus: &str, message: &str, signal: &str, v: &Value| {
-        store.networks.with(|n| {
-            let m = n
-                .get(bus)?
-                .network
-                .as_ref()?
-                .messages
-                .iter()
-                .find(|m| m.name == message)?;
-            let s = m.signals.iter().find(|s| s.name == signal)?;
-            let value = v.as_i64();
-            let name = s
-                .choices
-                .iter()
-                .find(|c| Some(c.value) == value)
-                .map(|c| c.name.clone());
-            Some((name, s.unit.clone()))
-        })
-    };
     view! {
         <table class="frames">
             <thead><tr>
@@ -643,7 +777,7 @@ fn Messages() -> impl IntoView {
             <tbody>
                 {move || list().into_iter().map(|(bus, name, from, to, count, period, age, fields)| {
                     let signals = fields.iter().map(|(k, v)| {
-                        let (choice, unit) = named(&bus, &name, k, v).unwrap_or_default();
+                        let (choice, unit) = store.named(&name, k, v).unwrap_or_default();
                         let value = choice.unwrap_or_else(|| show(k, v));
                         view! { <span class="pair">{k.clone()}" "<b>{value}</b>" "{unit}</span> }
                     }).collect_view();
@@ -705,5 +839,183 @@ fn Problems() -> impl IntoView {
                 }).collect::<Vec<_>>()
             }).collect_view()}
         </ul>
+    }
+}
+
+/// What a difference is, in a line.
+fn describe(store: Store, d: &Difference) -> String {
+    let signal = format!("{}.{}", d.message, d.signal.as_deref().unwrap_or_default());
+    match d.kind.as_str() {
+        "error" => d.error.clone().unwrap_or_default(),
+        "missing" => format!("{} is not sent, but the reference sends it", d.message),
+        "extra" => format!("{} is sent, but not by the reference", d.message),
+        _ => format!(
+            "{signal} is {}, not {}",
+            store.show_signal(&signal, &d.actual),
+            store.show_signal(&signal, &d.expected)
+        ),
+    }
+}
+
+/// Where a compared ECU is not as its reference: a search for it, what was
+/// found, and one of them over time.
+#[component]
+fn Differences() -> impl IntoView {
+    let store = store();
+    let ecus = Memo::new(move |_| {
+        store
+            .system
+            .with(|s| s.compare.keys().cloned().collect::<Vec<_>>())
+    });
+    let ecu = RwSignal::new(None::<String>);
+    let seconds = RwSignal::new(30.0);
+    let searches = StoredValue::new(0u64);
+    let search = move |_| {
+        let Some(name) = ecu
+            .get_untracked()
+            .or_else(|| ecus.get_untracked().first().cloned())
+        else {
+            return;
+        };
+        // Another way each time.
+        let seed = searches.get_value();
+        searches.set_value(seed + 1);
+        spawn_local(store.search(name, seconds.get_untracked(), seed));
+    };
+    let save = move || {
+        store.report.with(|r| {
+            let (report, _) = r.as_ref()?;
+            let text = serde_json::to_string_pretty(report).ok()?;
+            let text = js_sys::encode_uri_component(&text);
+            Some(format!("data:application/json,{text}"))
+        })
+    };
+    let summary = move || {
+        store.report.with(|r| {
+            let (_, r) = r.as_ref()?;
+            let taken = r.transitions.iter().filter(|t| t.taken).count();
+            Some(format!(
+                "{}: {} difference(s) in {} runs, {} frames; {taken} of {} transitions taken",
+                r.ecu,
+                r.differences.len(),
+                r.runs,
+                r.frames,
+                r.transitions.len()
+            ))
+        })
+    };
+    let list = move || {
+        store.report.with(|r| {
+            let differences = r.iter().flat_map(|(_, r)| &r.differences);
+            differences
+                .enumerate()
+                .map(|(i, d)| {
+                    let inputs = d.inputs.iter().map(|c| {
+                        let set = c
+                            .set
+                            .iter()
+                            .map(|(k, v)| format!("{k} = {}", store.show_signal(k, v)));
+                        let set = set.collect::<Vec<_>>().join(", ");
+                        view! { <li><time>{format!("{} s", c.at)}</time>" "{set}</li> }
+                    });
+                    view! {
+                        <li class:on=move || store.difference.get() == Some(i)>
+                            <button disabled=move || store.busy.with(Option::is_some)
+                                title="Run it again and show it"
+                                on:click=move |_| spawn_local(store.show_difference(i))>
+                                {describe(store, d)}
+                                <small>{format!(" at {} s", d.at)}</small>
+                            </button>
+                            <ol>{inputs.collect_view()}</ol>
+                        </li>
+                    }
+                })
+                .collect_view()
+        })
+    };
+    // Nothing is known about these.
+    let untaken = move || {
+        store.report.with(|r| {
+            let transitions = r.iter().flat_map(|(_, r)| {
+                // It ends at the first difference: the rest says nothing.
+                let all = if r.differences.is_empty() { &r.transitions[..] } else { &[] };
+                all.iter().filter(|t| !t.taken)
+            });
+            transitions
+                .map(|t| view! {
+                    <li>{format!("Not compared: {} → {} ", t.from, t.to)}<code>{t.guard.clone()}</code></li>
+                })
+                .collect_view()
+        })
+    };
+    view! {
+        <div class="filters">
+            <Show when=move || ecus.with(|e| e.len() > 1)>
+                <select aria-label="ECU" on:change:target=move |e| ecu.set(Some(e.target().value()))>
+                    {move || ecus.get().into_iter().map(|e| view! {
+                        <option value=e.clone()>{e.clone()}</option>
+                    }).collect_view()}
+                </select>
+            </Show>
+            <button class="primary" disabled=move || store.busy.with(Option::is_some) on:click=search
+                title="Try inputs until the ECU is not as its reference">
+                {move || store.busy.get().unwrap_or("Find a difference")}
+            </button>
+            <label>"within "
+                <select on:change:target=move |e| {
+                    seconds.set(e.target().value().parse().unwrap_or(30.0));
+                }>
+                    {[("10", "10 s"), ("30", "30 s"), ("120", "2 min"), ("600", "10 min")]
+                        .map(|(v, name)| view! {
+                            <option value=v selected=v == "30">{name}</option>
+                        }).collect_view()}
+                </select>
+            </label>
+            <label class="button" title="A file of python -m hilspy.fuzz --output">
+                "Open report…"
+                <input class="differences-report" type="file" accept=".json" on:change=move |e| {
+                    read_file(store, &e, |store, name, text| store.open_report(&name, &text));
+                }/>
+            </label>
+            {move || save().map(|url| view! {
+                <a class="button" href=url download="found.json"
+                    title="For python -m hilspy.fuzz --replay, as a regression test">"Save report"</a>
+            })}
+            <span class="hint">{summary}</span>
+        </div>
+        <Show when=move || store.report.with(Option::is_some) fallback=|| view! {
+            <p class="hint">
+                "Looks for inputs with which an ECU does not do what its reference does, "
+                "or shows those that python -m hilspy.fuzz has found."
+            </p>
+        }>
+            <div class="differences">
+                <ul>{list}{untaken}</ul>
+                <div>
+                    <Show when=move || store.difference.with(Option::is_some)>
+                        <p class="legend">
+                            <span class="own">"the ECU"</span>
+                            <span class="reference">"its reference"</span>
+                        </p>
+                        <Timeline/>
+                    </Show>
+                </div>
+            </div>
+        </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_where_two_lines_are_apart() {
+        let a = [(0.0, 1.0), (2.0, 5.0)];
+        let b = [(0.0, 1.0), (1.0, 3.0), (3.0, 5.0)];
+        assert_eq!(apart(&a, &b, 4.0), [(1.0, 3.0)]);
+        assert_eq!(apart(&a, &a, 4.0), []);
+        // One that is not sent (yet).
+        assert_eq!(apart(&a, &[], 4.0), [(0.0, 4.0)]);
     }
 }

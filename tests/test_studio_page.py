@@ -6,19 +6,22 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_studio import Client, client, directory  # noqa: F401
+from test_studio import Client, client, directory, serve  # noqa: F401
+
+from hilspy.examples import embedded_ecu
 
 BROWSER = os.environ.get("HILSPY_TEST_BROWSER", "")
 
 pytestmark = pytest.mark.skipif(not BROWSER, reason="HILSPY_TEST_BROWSER is not set")
 
 
-@pytest.fixture
-def page(client: Client) -> Iterator[Any]:  # noqa: F811
+@contextmanager
+def opened(port: int) -> Iterator[Any]:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
@@ -28,11 +31,17 @@ def page(client: Client) -> Iterator[Any]:  # noqa: F811
         page.set_default_timeout(15_000)
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.goto(f"http://127.0.0.1:{client.port}/")
+        page.goto(f"http://127.0.0.1:{port}/")
         page.wait_for_selector(".overview .state")
         yield page
         browser.close()
         assert errors == []
+
+
+@pytest.fixture
+def page(client: Client) -> Iterator[Any]:  # noqa: F811
+    with opened(client.port) as page:
+        yield page
 
 
 def active(page: Any, state: str) -> None:
@@ -104,3 +113,26 @@ def test_draw_an_ecu_and_run_it(page: Any, directory: Path) -> None:  # noqa: F8
     active(page, "On")
     chart = json.loads((directory / "ecu.chart.json").read_text())
     assert [t["guard"] for t in chart["transitions"]] == ["lever"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="embedded code needs a Unix")
+def test_find_and_look_at_a_difference(tmp_path: Path) -> None:
+    ecus = embedded_ecu.copy(tmp_path / "ecus")
+    embedded_ecu.build(ecus, 5)
+    with serve(ecus / "sil.json") as studio, opened(studio.port) as page:
+        page.click('[role=tab]:text-is("Differences")')
+        page.click("text=Find a difference")
+        # Drawn over the reference, which its chart shows at that moment.
+        page.wait_for_selector(".differences .plots .apart", timeout=60_000)
+        page.wait_for_selector(".differences li.on:has-text('BrakeState.Status is')")
+        page.wait_for_selector(".labels .differs:has-text('≠')")
+        page.wait_for_selector(".canvas .state.active")
+        with page.expect_download() as download:
+            page.click("text=Save report")
+        report = tmp_path / "found.json"
+        download.value.save_as(report)
+        page.click("text=· close")
+        page.wait_for_selector(".differences li.on", state="detached")
+        embedded_ecu.build(ecus)
+        page.set_input_files(".differences-report", report)
+        page.wait_for_selector(".notice:has-text('no difference with these inputs')")

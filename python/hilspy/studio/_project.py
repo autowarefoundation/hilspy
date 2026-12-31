@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import hilspy
+from hilspy import fuzz
 from hilspy._hilspy import (
     _CHART_ENTRY,
     _CHART_SUFFIX,
@@ -22,6 +23,8 @@ HISTORY = 400_000
 #: Seconds between two advances of the simulation.
 TICK = 0.02
 MAX_SPEED = 20.0
+#: Seconds that a search for differences may take.
+MAX_SEARCH = 600.0
 
 
 def _write(path: Path, text: str) -> None:
@@ -63,7 +66,8 @@ class Project:
         system = json.loads(self.path.read_text(encoding="utf-8"))
         charts: dict[str, Any] = {}
         errors: dict[str, str] = {}
-        for ecu in system.get("ecus", {}).values():
+        references = [c.get("reference", {}) for c in system.get("compare", {}).values()]
+        for ecu in [*system.get("ecus", {}).values(), *references]:
             if ecu.get("command"):  # embedded code: nothing to show or edit
                 continue
             model = str(ecu.get("model", ""))
@@ -115,6 +119,27 @@ class Project:
             path = Path(directory) / "chart.fmu"
             _build_fmu(json.dumps(chart), path)
             return path.read_bytes()
+
+    def fuzz(self, ecu: str, seconds: float, seed: int) -> dict[str, Any]:
+        """The report of a search for what an ECU does unlike its reference."""
+        if not 0 < seconds <= MAX_SEARCH or seed < 0:
+            raise ValueError(f"a search takes above 0 and at most {MAX_SEARCH:g} seconds")
+        search = json.dumps({"seconds": seconds, "seed": seed})
+        report = fuzz._run(self.path, search, ecu=ecu)
+        if "error" in report:
+            raise ValueError(report["error"])
+        return report
+
+    def replay(self, ecu: str, difference: Any) -> dict[str, Any]:
+        """What the two do with the inputs of a difference: the ``trace``, and
+        the differences that there are now (``failed``)."""
+        report = json.dumps({"ecu": ecu, "differences": [difference]})
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "trace.jsonl"
+            result = fuzz._run(self.path, report, replay=True, ecu=ecu, trace=trace)
+            if "error" in result:
+                raise ValueError(result["error"])
+            return {"trace": trace.read_text(encoding="utf-8"), "failed": result["failed"]}
 
     def start(self, speed: float) -> None:
         with self._lock:
