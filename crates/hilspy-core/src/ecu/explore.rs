@@ -39,7 +39,7 @@ use super::build::{build_covered, COVER};
 use super::config;
 use super::fmu::{Cover, Fmu};
 use crate::error::{Error, Result};
-use crate::value::{to_json, Value};
+use crate::value::{from_json, to_json, Value};
 
 /// Bytes of a [`Change`], and the most changes of a run.
 const CHANGE: usize = 5;
@@ -57,6 +57,8 @@ pub struct Search {
     /// Runs of the chart, at most.
     pub runs: Option<u64>,
     pub seed: u64,
+    /// Go on when all transitions are found, for code that crashes.
+    pub thorough: bool,
     /// Simulated seconds of one run, at most.
     pub length: f64,
     /// The lowest and highest value of an input.
@@ -69,6 +71,7 @@ impl Default for Search {
             seconds: 10.0,
             runs: None,
             seed: 0,
+            thorough: false,
             length: 60.0,
             ranges: BTreeMap::new(),
         }
@@ -398,7 +401,11 @@ impl Runner {
     ) -> Result<Vec<(usize, u32, usize)>> {
         self.runs += 1;
         let shown = self.inputs.show(&self.fmu, self.step, changes);
-        let line = serde_json::to_vec(&json!({"run": self.runs, "inputs": shown}));
+        let line = serde_json::to_vec(&json!({
+            "run": self.runs,
+            "inputs": shown,
+            "until": seconds(changes.iter().map(|c| c.steps).sum(), self.step),
+        }));
         let line = line.unwrap_or_default();
         self.current.rewind()?;
         self.current.write_all(&line)?;
@@ -624,6 +631,7 @@ struct Target {
     observers: (Map8, ()),
     end: Instant,
     runs: u64,
+    thorough: bool,
     error: Rc<RefCell<Option<Error>>>,
 }
 
@@ -631,7 +639,7 @@ impl Target {
     /// Whether there is nothing more to do, or no time for it.
     fn is_done(&self) -> bool {
         let runner = self.runner.borrow();
-        runner.found.iter().all(Option::is_some)
+        (!self.thorough && runner.found.iter().all(Option::is_some))
             || runner.runs >= self.runs
             || Instant::now() >= self.end
             || self.error.borrow().is_some()
@@ -708,6 +716,7 @@ pub fn explore(chart: &Chart, search: &Search, current: &Path) -> Result<String>
             .checked_add(end)
             .unwrap_or(now + Duration::from_secs(1 << 30)),
         runs: search.runs.unwrap_or(u64::MAX),
+        thorough: search.thorough,
         error: Rc::clone(&error),
     };
     let fuzzed = fuzz(&mut target, search.seed);
@@ -740,6 +749,137 @@ pub fn explore(chart: &Chart, search: &Search, current: &Path) -> Result<String>
         }));
     }
     Ok(json!({"runs": runs, "transitions": transitions}).to_string())
+}
+
+/// What [`replay`] reads of a report: of [`explore`], or of a run that the
+/// program did not survive.
+#[derive(Debug, Deserialize)]
+struct Report {
+    inputs: Option<Vec<Set>>,
+    until: Option<f64>,
+    #[serde(default)]
+    transitions: Vec<Recorded>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Recorded {
+    from: String,
+    to: String,
+    found: Option<Found>,
+    /// Written by hand: these inputs must not lead to it.
+    #[serde(default)]
+    never: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct Found {
+    at: f64,
+    inputs: Vec<Set>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Set {
+    at: f64,
+    set: Map<String, serde_json::Value>,
+}
+
+impl Runner {
+    /// The changes that [`Inputs::show`] shows as `inputs`, up to the time
+    /// `until`.
+    fn read(&self, inputs: &[Set], until: f64) -> Result<Vec<Change>> {
+        let mut changes: Vec<Change> = Vec::new();
+        let mut done = 0;
+        // Let the time pass until `at`.
+        let mut wait = |changes: &mut Vec<Change>, at: f64| {
+            let to = (at / self.step).round();
+            if !(f64::from(done)..=1e9).contains(&to) {
+                return Err(config("the report", format!("{at} s is not in order")));
+            }
+            let steps = to as u32 - done;
+            changes.push(Change { set: None, steps });
+            done = to as u32;
+            Ok(())
+        };
+        for s in inputs {
+            wait(&mut changes, s.at)?;
+            for (name, value) in &s.set {
+                let input = self.inputs.all.iter().position(|i| i.name == *name);
+                let input = input.ok_or_else(|| {
+                    config("the report", format!("the chart has no input {name}"))
+                })?;
+                let variable = &self.fmu.variables[self.inputs.all[input].variable];
+                let value = variable.convert(&from_json(value.clone()))?;
+                changes.push(Change {
+                    set: Some((input, value)),
+                    steps: 0,
+                });
+            }
+        }
+        wait(&mut changes, until)?;
+        Ok(changes)
+    }
+}
+
+/// Run `chart` again with the inputs of a `report` (JSON) of [`explore`]: a
+/// JSON object with the number of runs `replayed` and what `failed`, each
+/// with `what` is wrong and the `inputs`. Each transition found must happen
+/// at the same time again, or not at all if `never` is set at it; inputs that
+/// crashed the chart (`inputs`, `until`) must not. For that, `current` is as
+/// in [`explore`].
+pub fn replay(chart: &Chart, report: &str, current: &Path) -> Result<String> {
+    let report: Report = serde_json::from_str(report).map_err(|e| config("the report", e))?;
+    let mut runner = Runner::new(chart, &Search::default(), current)?;
+    let mut map = vec![0; MAP];
+    if let Some(inputs) = &report.inputs {
+        let last = inputs.last().map_or(0.0, |s| s.at);
+        let changes = runner.read(inputs, report.until.unwrap_or(last + chart.step))?;
+        runner.run(&changes, None, &mut Seen(&mut map))?;
+    }
+    let mut failed = Vec::new();
+    for t in &report.transitions {
+        let Some(found) = &t.found else {
+            continue;
+        };
+        let (from, to) = (&t.from, &t.to);
+        let mut fail = |what: String, inputs: &serde_json::Value| {
+            failed.push(json!({"what": format!("{from} -> {to}: {what}"), "inputs": inputs}));
+        };
+        let changes = runner.read(&found.inputs, found.at)?;
+        let shown = json!(runner.inputs.show(&runner.fmu, chart.step, &changes));
+        // A state of another name is not a transition that went away.
+        if let Some(name) = [from, to]
+            .into_iter()
+            .find(|name| !chart.states.iter().any(|s| s.id == **name))
+        {
+            fail(format!("the chart has no state {name}"), &shown);
+            continue;
+        }
+        let taken = runner.run(&changes, None, &mut Seen(&mut map))?;
+        let times: Vec<f64> = taken
+            .iter()
+            .filter(|(k, _, _)| {
+                let t = &chart.transitions[*k];
+                t.from == *from && t.to == *to
+            })
+            .map(|(_, at, _)| seconds(*at, chart.step))
+            .collect();
+        let same = |at: &f64| (at - found.at).abs() < chart.step / 2.0;
+        if t.never {
+            if let Some(at) = times.first() {
+                fail(format!("taken at {at} s, but never may be"), &shown);
+            }
+        } else if !times.iter().any(same) {
+            let instead = match times.last() {
+                Some(at) => format!(", but at {at} s"),
+                None => String::new(),
+            };
+            fail(format!("not taken at {} s{instead}", found.at), &shown);
+        }
+    }
+    if runner.runs == 0 && failed.is_empty() {
+        return Err(config("the report", "it has no inputs to replay"));
+    }
+    Ok(json!({"replayed": runner.runs, "failed": failed}).to_string())
 }
 
 fn fuzz(target: &mut Target, seed: u64) -> std::result::Result<(), libafl::Error> {
@@ -843,6 +983,40 @@ mod tests {
         assert_eq!(r["transitions"][3]["guard"], "key == 1234");
         let inputs = r["transitions"][3]["found"]["inputs"].to_string();
         assert!(inputs.contains("\"key\":1234"), "{inputs}");
+    }
+
+    #[test]
+    fn replays_what_it_found() {
+        let Some(found) = report(door(), json!({"seconds": 60})) else {
+            return;
+        };
+        let again = |chart: serde_json::Value, report: &serde_json::Value| {
+            let chart = Chart::parse(&chart.to_string()).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let r = replay(&chart, &report.to_string(), &dir.path().join("current")).unwrap();
+            serde_json::from_str::<serde_json::Value>(&r).unwrap()
+        };
+        let all = found["transitions"].as_array().unwrap().len();
+        assert_eq!(
+            again(door(), &found),
+            json!({"replayed": all, "failed": []})
+        );
+
+        // The key is another one now: what is behind it is out of reach.
+        let text = door().to_string().replace("key == 1234", "key == 1235");
+        let r = again(serde_json::from_str(&text).unwrap(), &found);
+        let failed = r["failed"].as_array().unwrap();
+        assert!(!failed.is_empty() && failed.len() < all, "{r:#}");
+        let what = failed[0]["what"].as_str().unwrap();
+        assert!(what.starts_with("S2 -> S3: not taken at"), "{what}");
+
+        let mut never = found.clone();
+        never["transitions"][0]["never"] = true.into();
+        let r = again(door(), &never);
+        assert_eq!(
+            r["failed"][0]["what"],
+            "Off -> S1: taken at 0.01 s, but never may be"
+        );
     }
 
     #[test]

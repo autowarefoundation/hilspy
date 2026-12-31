@@ -59,6 +59,19 @@ pub(crate) fn explore_chart(
     .py()
 }
 
+/// Run the state chart `chart` again with the inputs of a `report` of
+/// `_explore_chart` (`hilspy_core::ecu::replay`).
+#[pyfunction(name = "_replay_chart")]
+pub(crate) fn replay_chart(
+    py: Python<'_>,
+    chart: &str,
+    report: &str,
+    current: PathBuf,
+) -> PyResult<String> {
+    py.detach(|| ecu::replay(&ecu::parse_chart(chart)?, report, &current))
+        .py()
+}
+
 /// The nodes, messages and signals of a bus of a system file (its JSON
 /// object), `null` without a network description; `directory` is that of
 /// the system file.

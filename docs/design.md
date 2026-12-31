@@ -365,7 +365,8 @@ of its own.
   cannot do it gives the rest. The FMU runs in the process, tens of thousands
   of times in some seconds, so the program does it in a process of its own
   and writes the inputs of each run to a file first: they are there after a
-  crash. LibAFL 0.16 needs a newer Rust than `rust-version`.
+  crash. Its report is what `--replay` reads (`replay`), so what was found is
+  a regression test without another format. LibAFL 0.16 needs a newer Rust than `rust-version`.
 * **Studio**: the page is Rust (Leptos) compiled to WebAssembly in `studio/`,
   a workspace of its own so that its dependencies stay out of the library's.
   It uses `hilspy-chart` itself: what it accepts is what builds. The server

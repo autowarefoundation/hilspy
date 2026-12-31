@@ -500,6 +500,24 @@ What it finds is shortened before it is shown. The exit status is 0 if every
 transition was found and 1 if not, for CI; the same `--seed` and `--runs`
 search the same way again, unless `--seconds` ends it first.
 
+**What it found becomes a test**: keep the file of `--output` with your
+sources, and have CI run the chart again with its inputs.
+
+```sh
+python -m hilspy.fuzz ecus/vcu.chart.json --thorough --output tests/crash.json   # a crash was found: mend the chart
+python -m hilspy.fuzz ecus/vcu.chart.json --replay tests/crash.json   # exit status 1 should it come back
+```
+
+* Inputs that crashed the chart, or had it never return, must not any more.
+* Each transition found must happen at the same time again. After a change
+  that was meant to move it, write the file anew.
+* A transition that these inputs should *not* have caused: write
+  `"never": true` beside its `"from"` and `"to"` in the file, and the replay
+  fails until the chart is mended, and if it ever happens again. Remove the
+  other entries if you do not want to fix their behaviour.
+
+Good to know:
+
 * **Not found is not impossible**: it says whether the state was ever active;
   search longer (`--seconds`, `--length` of a run) before you call it dead.
 * **It tests one chart alone**: every input is free, signals and `rx_age` of
@@ -507,7 +525,12 @@ search the same way again, unless `--seconds` ends it first.
   an input to what is possible with `--range`. Parameters keep their start
   values.
 * C code that crashes (an integer divided by zero) or never returns is
-  reported with the inputs of that run.
+  reported with the inputs of that run. The search ends when every transition
+  is found; with `--thorough` it goes on for all of `--seconds` to look for
+  that.
+* **It does not know what is right**: a transition that should not have
+  happened is found like any other. Say what must never be in the chart, in C,
+  and search with `--thorough`: `if (active(Drive) && !ignition) abort();`
 * It needs a C compiler, as any chart does. MSVC (`cl`) cannot tell where the
   code has been, so the search is weaker with it than with GCC, Clang or Zig.
 

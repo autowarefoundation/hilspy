@@ -27,7 +27,7 @@ use crate::error::{Error, Result};
 
 pub use build::{build_fmu, check_chart, compiler, parse_chart, set_fallback_compiler};
 pub(crate) use engine::Ecus;
-pub use explore::{explore, Search};
+pub use explore::{explore, replay, Search};
 pub use hilspy_chart::{CHART_ENTRY, CHART_SUFFIX};
 pub use network::{describe_network, parse_bus};
 

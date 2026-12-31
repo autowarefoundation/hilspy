@@ -97,18 +97,82 @@ def test_code_that_does_not_survive(action: str, what: str) -> None:
     assert 42 in [change["set"].get("key") for change in report["inputs"]]
 
 
+@pytest.mark.parametrize("code", ["abort();", "while (true) {}"])
+def test_a_crash_found_becomes_a_test(
+    code: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(fuzz, "STUCK", 2.0)
+    path, found = tmp_path / "drive.chart.json", tmp_path / "crash.json"
+    # Some time after the last change of an input.
+    path.write_text(json.dumps(chart(f"if (held(key == 42, 0.3)) {{ {code} }}")))
+    assert fuzz.main([str(path), "--seconds", "60", "--output", str(found)]) == 1
+    assert fuzz.main([str(path), "--replay", str(found)]) == 1
+    assert "the chart's code" in capsys.readouterr().err
+    path.write_text(json.dumps(chart()))
+    assert fuzz.main([str(path), "--replay", str(found)]) == 0
+    assert "1 runs replayed, 0 failed" in capsys.readouterr().out
+
+
+def test_a_search_can_go_on_for_crashes(tmp_path: Path) -> None:
+    path, found = tmp_path / "drive.chart.json", tmp_path / "crash.json"
+    # Every transition is found at once; what the chart must never do is C too.
+    checked = chart("if (brake > 99.0 && key == 7) abort();")
+    checked["transitions"] = [{"from": "Auto", "to": "Override"}]
+    checked["states"][1] = {"id": "Override", "during": checked["states"][0].pop("during")}
+    path.write_text(json.dumps(checked))
+    search = [str(path), "--seconds", "20", "--output", str(found)]
+    assert fuzz.main(search) == 0
+    assert fuzz.main([*search, "--thorough"]) == 1
+    assert "ends the program" in json.loads(found.read_text())["error"]
+
+
+def test_transitions_found_become_tests(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path, found = tmp_path / "drive.chart.json", tmp_path / "found.json"
+    path.write_text(json.dumps(chart()))
+    assert fuzz.main([str(path), "--seconds", "60", "--output", str(found)]) == 0
+    replay = [str(path), "--replay", str(found)]
+    assert fuzz.main(replay) == 0
+
+    def changed(old: str, new: str) -> str:
+        path.write_text(json.dumps(chart()).replace(old, new))
+        capsys.readouterr()
+        assert fuzz.main(replay) == 1
+        return capsys.readouterr().out
+
+    assert "Auto -> Override: not taken at" in changed("10.0, 1.0", "10.0, 2.0")
+    assert ", but at " in changed("10.0, 1.0", "10.0, 0.8")
+    assert "the chart has no state Override" in changed("Override", "Manual")
+
+    # A way that must not be there: it is until the chart is mended.
+    report = json.loads(found.read_text())
+    report["transitions"] = report["transitions"][:1]
+    report["transitions"][0]["never"] = True
+    found.write_text(json.dumps(report))
+    assert "but never may be" in changed("", "")
+    path.write_text(json.dumps(chart()).replace("10.0, 1.0", "10.0, 2.0"))
+    assert fuzz.main(replay) == 0
+
+
 def test_mistakes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     wrong = chart("nothing();")
     (tmp_path / "wrong.chart.json").write_text(json.dumps(wrong))
     path = str(tmp_path / "wrong.chart.json")
     assert fuzz.main([path]) == 2
     assert "nothing" in capsys.readouterr().err
+    (tmp_path / "good.chart.json").write_text(json.dumps(chart()))
+    for report in ("{}", "[", '{"inputs": [{"at": 0, "set": {"horn": 1}}]}'):
+        (tmp_path / "report.json").write_text(report)
+        good = str(tmp_path / "good.chart.json")
+        assert fuzz.main([good, "--replay", str(tmp_path / "report.json")]) == 2
+        assert "the report" in capsys.readouterr().err
     for arguments in (
         [str(tmp_path / "none.chart.json")],
         [path, "--range", "brake=1"],
         [path, "--range", "brake=2:1"],
         [path, "--seconds", "0"],
         [path, "--runs", "0"],
+        [path, "--replay", str(tmp_path / "none.json")],
+        [path, "--replay", path, "--output", str(tmp_path / "out.json")],
         [],
     ):
         with pytest.raises(SystemExit) as e:
