@@ -30,9 +30,10 @@ use std::path::Path;
 use hilspy_chart::{Causality, Ecu as Config};
 
 use super::fmu::{Entry, Kind, Variable};
+use crate::clock::to_ns;
 use crate::error::{Error, Result};
 use crate::message::{CanHeader, FlexRayChannel, LinChecksum, Packet};
-use crate::value::{from_json, Value};
+use crate::value::Value;
 
 /// How long a step may take unless the system file says.
 const TIMEOUT: f64 = 5.0;
@@ -56,17 +57,10 @@ pub(super) struct Process {
 impl Process {
     pub fn new(name: &str, config: &Config, dir: &Path) -> Result<Self> {
         let mut variables = Vec::new();
-        let mut values = Vec::new();
         for (i, (input, start)) in config.start.iter().enumerate() {
-            let bad = |what| Error::Config(format!("start: {input:?} {what}"));
-            // A line of the protocol, and the C side's buffer.
-            if input.is_empty() || input.len() > 255 || input.contains(char::is_whitespace) {
-                return Err(bad("is not a name of up to 255 bytes without spaces"));
-            }
             let kind = match start {
                 serde_json::Value::Bool(_) => Kind::Boolean,
-                serde_json::Value::Number(_) => Kind::Float64,
-                _ => return Err(bad("is not a number or a boolean")),
+                _ => Kind::Float64,
             };
             variables.push(Variable {
                 name: input.clone(),
@@ -77,7 +71,6 @@ impl Process {
                 items: Vec::new(),
                 unit: None,
             });
-            values.push(variables[i].convert(&from_json(start.clone()))?);
         }
         #[cfg(not(unix))]
         {
@@ -89,8 +82,8 @@ impl Process {
         #[cfg(unix)]
         Ok(Self {
             name: name.to_owned(),
+            values: vec![Value::Null; variables.len()],
             variables,
-            values,
             log: Vec::new(),
             sent: Vec::new(),
             queued: String::new(),
@@ -132,8 +125,9 @@ impl Process {
 
     /// Let it compute at `time`, seconds.
     pub fn step(&mut self, time: f64) -> Result<()> {
+        let time = to_ns(time)?;
         let mut lines = std::mem::take(&mut self.queued);
-        lines.push_str(&format!("STEP {}\n", (time * 1e9).round() as i64));
+        lines.push_str(&format!("STEP {time}\n"));
         self.sent.clear();
         #[cfg(unix)]
         if let Err(e) = self.exchange(&lines) {
@@ -274,14 +268,8 @@ mod link {
 
     impl Program {
         pub fn new(config: &Config, dir: &Path) -> Result<Self> {
-            let here = Path::new(".");
-            let dir = if dir.as_os_str().is_empty() {
-                here
-            } else {
-                dir
-            };
-            // Absolute: the program runs in it.
-            let dir = dir.canonicalize()?;
+            // Absolute: the program runs in it. It may be "".
+            let dir = dir.join(".").canonicalize()?;
             let mut command = config.command.clone();
             if command[0].contains('/') {
                 command[0] = dir.join(&command[0]).to_string_lossy().into_owned();
@@ -313,7 +301,11 @@ mod link {
             let deadline = self.deadline();
             let connected = loop {
                 match listener.accept() {
-                    Ok((stream, _)) => break Ok(stream),
+                    Ok((s, _)) => {
+                        // It is inherited from the listener on macOS.
+                        let blocking = s.set_nonblocking(false);
+                        break blocking.map(|()| s).map_err(|e| e.to_string());
+                    }
                     Err(e) if e.kind() != ErrorKind::WouldBlock => break Err(e.to_string()),
                     Err(_) => {}
                 }
@@ -325,12 +317,7 @@ mod link {
                 }
                 std::thread::sleep(Duration::from_millis(1));
             };
-            let stream = connected.and_then(|s| {
-                // It is inherited from the listener on macOS.
-                s.set_nonblocking(false).map_err(|e| e.to_string())?;
-                Ok(s)
-            });
-            let stream = match stream {
+            let stream = match connected {
                 Ok(s) => s,
                 Err(e) => {
                     let _ = child.kill();
@@ -367,10 +354,13 @@ mod link {
             if left.is_zero() {
                 return Err(late());
             }
-            let stream = self.reader.get_ref();
-            stream
-                .set_read_timeout(Some(left))
-                .map_err(|e| e.to_string())?;
+            // Most lines are here already, read with the one before.
+            if !self.reader.buffer().contains(&b'\n') {
+                let stream = self.reader.get_ref();
+                stream
+                    .set_read_timeout(Some(left))
+                    .map_err(|e| e.to_string())?;
+            }
             let mut line = Vec::new();
             match self.reader.read_until(b'\n', &mut line) {
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {

@@ -109,7 +109,8 @@ void hils_log(const char *format, ...);
 #include <unistd.h>
 
 /* A frame of any kind: what its header has, in the order of the protocol. */
-typedef struct {
+typedef struct hils__packet {
+    struct hils__packet *next;
     unsigned bus;
     char kind; /* the first letter of "can", "lin", "flexray", "bytes" */
     unsigned long header[3];
@@ -127,8 +128,7 @@ static struct {
     FILE *in, *out;
     uint64_t now;
     int over;
-    hils__packet *received;
-    size_t count, room;
+    hils__packet *received, **last; /* a list, and where to append to it */
     hils__value *inputs;
     size_t input_count;
 } hils__;
@@ -170,7 +170,7 @@ static int hils__digit(char c) {
 }
 
 static void hils__take_frame(const char *text) {
-    hils__packet p;
+    hils__packet p, *copy;
     char kind[8];
     const char *hex;
     size_t i;
@@ -180,8 +180,7 @@ static void hils__take_frame(const char *text) {
     text += n;
     p.kind = kind[0];
     n = 0;
-    if (p.kind == 'c') sscanf(text, "%lx %7s%n", &p.header[0], p.flags, &n);
-    if (p.kind == 'l') sscanf(text, "%lx %7s%n", &p.header[0], p.flags, &n);
+    if (p.kind == 'c' || p.kind == 'l') sscanf(text, "%lx %7s%n", &p.header[0], p.flags, &n);
     if (p.kind == 'f')
         sscanf(text, "%lu %lu %lu%n", &p.header[0], &p.header[1], &p.header[2], &n);
     hex = text + n;
@@ -191,25 +190,30 @@ static void hils__take_frame(const char *text) {
     p.data = (uint8_t *)hils__grow(NULL, p.len + 1);
     for (i = 0; i < p.len; i++)
         p.data[i] = (uint8_t)(hils__digit(hex[2 * i]) << 4 | hils__digit(hex[2 * i + 1]));
-    if (hils__.count == hils__.room) {
-        hils__.room = hils__.room ? 2 * hils__.room : 64;
-        hils__.received = (hils__packet *)hils__grow(hils__.received,
-                                                     hils__.room * sizeof *hils__.received);
-    }
-    hils__.received[hils__.count++] = p;
+    copy = (hils__packet *)hils__grow(NULL, sizeof p);
+    *copy = p;
+    if (!hils__.received) hils__.last = &hils__.received;
+    *hils__.last = copy;
+    hils__.last = &copy->next;
+}
+
+static hils__value *hils__find_input(const char *name) {
+    size_t i;
+    for (i = 0; i < hils__.input_count; i++)
+        if (strcmp(hils__.inputs[i].name, name) == 0) return hils__.inputs + i;
+    return NULL;
 }
 
 static void hils__take_input(const char *text) {
-    hils__value v;
-    size_t i;
+    hils__value v, *known;
     if (sscanf(text, "%255s %lf", v.name, &v.value) != 2) return;
-    for (i = 0; i < hils__.input_count; i++) {
-        if (strcmp(hils__.inputs[i].name, v.name) == 0) {
-            hils__.inputs[i].value = v.value;
-            return;
-        }
+    known = hils__find_input(v.name);
+    if (known) {
+        known->value = v.value;
+        return;
     }
-    hils__.inputs = (hils__value *)hils__grow(hils__.inputs, (i + 1) * sizeof *hils__.inputs);
+    hils__.inputs = (hils__value *)hils__grow(hils__.inputs,
+                                              (hils__.input_count + 1) * sizeof *hils__.inputs);
     hils__.inputs[hils__.input_count++] = v;
 }
 
@@ -236,22 +240,23 @@ int hils_tick(void) {
 
 uint64_t hils_now_ns(void) { return hils__.now; }
 
-static hils__packet *hils__next(unsigned bus, char kind) {
-    size_t i;
-    for (i = 0; i < hils__.count; i++)
-        if (hils__.received[i].bus == bus && hils__.received[i].kind == kind)
-            return hils__.received + i;
+/* Where the next packet of a bus hangs in the list, or NULL. */
+static hils__packet **hils__next(unsigned bus, char kind) {
+    hils__packet **p;
+    for (p = &hils__.received; *p; p = &(*p)->next)
+        if ((*p)->bus == bus && (*p)->kind == kind) return p;
     return NULL;
 }
 
 /* Take the data of a packet and remove it. */
-static uint8_t hils__take(hils__packet *p, uint8_t *data, size_t room) {
+static uint8_t hils__take(hils__packet **at, uint8_t *data, size_t room) {
+    hils__packet *p = *at;
     size_t len = p->len < room ? p->len : room;
-    size_t after = hils__.count - (size_t)(p - hils__.received) - 1;
     memcpy(data, p->data, len);
+    *at = p->next;
+    if (hils__.last == &p->next) hils__.last = at;
     free(p->data);
-    memmove(p, p + 1, after * sizeof *p);
-    hils__.count--;
+    free(p);
     return (uint8_t)len;
 }
 
@@ -270,13 +275,13 @@ static int hils__put(const uint8_t *data, size_t len) {
 static int hils__can_put(void) { return hils__.out && !hils__.over; }
 
 int hils_can_receive(unsigned bus, hils_can_frame *frame) {
-    hils__packet *p = hils__next(bus, 'c');
+    hils__packet **p = hils__next(bus, 'c');
     if (!p) return 0;
     memset(frame, 0, sizeof *frame);
-    frame->id = (uint32_t)p->header[0];
-    frame->extended = strchr(p->flags, 'x') != NULL;
-    frame->fd = strchr(p->flags, 'f') != NULL;
-    frame->brs = strchr(p->flags, 'b') != NULL;
+    frame->id = (uint32_t)(*p)->header[0];
+    frame->extended = strchr((*p)->flags, 'x') != NULL;
+    frame->fd = strchr((*p)->flags, 'f') != NULL;
+    frame->brs = strchr((*p)->flags, 'b') != NULL;
     frame->len = hils__take(p, frame->data, sizeof frame->data);
     return 1;
 }
@@ -291,12 +296,12 @@ int hils_can_send(unsigned bus, const hils_can_frame *frame) {
 }
 
 int hils_lin_receive(unsigned bus, hils_lin_frame *frame) {
-    hils__packet *p = hils__next(bus, 'l');
+    hils__packet **p = hils__next(bus, 'l');
     if (!p) return 0;
     memset(frame, 0, sizeof *frame);
-    frame->id = (uint8_t)p->header[0];
-    frame->classic = strchr(p->flags, 'c') != NULL;
-    frame->checksum_bad = strchr(p->flags, 'b') != NULL;
+    frame->id = (uint8_t)(*p)->header[0];
+    frame->classic = strchr((*p)->flags, 'c') != NULL;
+    frame->checksum_bad = strchr((*p)->flags, 'b') != NULL;
     frame->len = hils__take(p, frame->data, sizeof frame->data);
     return 1;
 }
@@ -308,12 +313,12 @@ int hils_lin_send(unsigned bus, const hils_lin_frame *frame) {
 }
 
 int hils_flexray_receive(unsigned bus, hils_flexray_frame *frame) {
-    hils__packet *p = hils__next(bus, 'f');
+    hils__packet **p = hils__next(bus, 'f');
     if (!p) return 0;
     memset(frame, 0, sizeof *frame);
-    frame->slot = (uint16_t)p->header[0];
-    frame->cycle = (uint8_t)p->header[1];
-    frame->channels = (uint8_t)p->header[2];
+    frame->slot = (uint16_t)(*p)->header[0];
+    frame->cycle = (uint8_t)(*p)->header[1];
+    frame->channels = (uint8_t)(*p)->header[2];
     frame->len = hils__take(p, frame->data, sizeof frame->data);
     return 1;
 }
@@ -328,15 +333,15 @@ int hils_flexray_send(unsigned bus, const hils_flexray_frame *frame) {
 }
 
 long hils_receive(unsigned bus, void *buffer, size_t size) {
-    hils__packet *p = hils__next(bus, 'b');
+    hils__packet **p = hils__next(bus, 'b');
     if (!p) return -1;
-    if (p->len > size) {
-        memcpy(buffer, p->data, size);
-        p->len -= size;
-        memmove(p->data, p->data + size, p->len);
+    if ((*p)->len > size) {
+        memcpy(buffer, (*p)->data, size);
+        (*p)->len -= size;
+        memmove((*p)->data, (*p)->data + size, (*p)->len);
         return (long)size;
     }
-    size = p->len;
+    size = (*p)->len;
     hils__take(p, (uint8_t *)buffer, size);
     return (long)size;
 }
@@ -348,10 +353,8 @@ int hils_send(unsigned bus, const void *data, size_t len) {
 }
 
 double hils_input(const char *name, double otherwise) {
-    size_t i;
-    for (i = 0; i < hils__.input_count; i++)
-        if (strcmp(hils__.inputs[i].name, name) == 0) return hils__.inputs[i].value;
-    return otherwise;
+    hils__value *v = hils__find_input(name);
+    return v ? v->value : otherwise;
 }
 
 void hils_log(const char *format, ...) {

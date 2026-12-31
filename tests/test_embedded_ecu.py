@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_ecu import received
 
 import hilspy
 from hilspy.examples import embedded_ecu
@@ -28,19 +29,11 @@ def ecus(tmp_path: Path) -> Path:
     return embedded_ecu.copy(tmp_path / "ecus")
 
 
-def edit(path: Path, **changes: Any) -> dict[str, Any]:
+def edit(path: Path, **changes: Any) -> None:
     path /= "sil.json"
     system: dict[str, Any] = json.loads(path.read_text())
     system.update(changes)
     path.write_text(json.dumps(system))
-    return system
-
-
-def received(channel: hilspy.Channel) -> list[hilspy.Message]:
-    out = []
-    while (m := channel.recv(timeout=0)) is not None:
-        out.append(m)
-    return out
 
 
 def test_the_right_code_is_as_its_chart(ecus: Path) -> None:
@@ -82,31 +75,39 @@ def test_a_reference_of_a_chart(ecus: Path) -> None:
     assert {m["signal"] for m in embedded_ecu.run(ecus)[0]} <= {"Status"}
 
 
-def test_frames_and_log(ecus: Path) -> None:
-    """The code's frames are on the bus; extended and FD ones pass unchanged."""
+def program(ecus: Path, body: str) -> None:
+    """Build a program of its own in place of the brake: `body` runs in every step."""
     (ecus / "firmware" / "main.c").write_text(
-        """
+        f"""
         #define HILSPY_SIL_IMPLEMENTATION
         #include "hilspy_sil.h"
-        int main(void) {
-            hils_can_frame f;
-            while (hils_tick()) {
-                while (hils_can_receive(0, &f)) {
-                    f.id++;
-                    if (!hils_can_send(0, &f)) hils_log("not sent");
-                }
-                hils_log("%d ms, x=%g y=%g", (int)(hils_now_ns() / 1000000),
-                         hils_input("x", -1), hils_input("y", -1));
-                f.id = 0x800; f.extended = f.fd = 0; f.len = 0;
-                if (hils_can_send(0, &f)) hils_log("0x800 has more than 11 bits");
-            }
+        int main(void) {{
+            while (hils_tick()) {{ {body} }}
             return 0;
-        }
+        }}
         """
     )
     for name in ("brake.c", "hal_sil.c"):
         (ecus / "firmware" / name).write_text("typedef int nothing;\n")
     embedded_ecu.build(ecus)
+
+
+def test_frames_and_log(ecus: Path) -> None:
+    """The code's frames are on the bus; extended and FD ones pass unchanged."""
+    program(
+        ecus,
+        """
+        hils_can_frame f;
+        while (hils_can_receive(0, &f)) {
+            f.id++;
+            if (!hils_can_send(0, &f)) hils_log("not sent");
+        }
+        hils_log("%d ms, x=%g y=%g", (int)(hils_now_ns() / 1000000),
+                 hils_input("x", -1), hils_input("y", -1));
+        f.id = 0x800; f.extended = f.fd = 0; f.len = 0;
+        if (hils_can_send(0, &f)) hils_log("0x800 has more than 11 bits");
+        """,
+    )
     edit(
         ecus,
         buses={"can0": {"url": "mem://frames", "codec": "raw"}},
@@ -132,23 +133,6 @@ def test_frames_and_log(ecus: Path) -> None:
             system.send("A", {"y": 1})
         log = [m["message"] for m in received(system) if m.name == "ecu.log"]
         assert log == ["5 ms, x=2.5 y=-1", "10 ms, x=7 y=-1"]
-
-
-def program(ecus: Path, body: str) -> None:
-    """Build a program of its own in place of the brake: `body` runs in every step."""
-    (ecus / "firmware" / "main.c").write_text(
-        f"""
-        #define HILSPY_SIL_IMPLEMENTATION
-        #include "hilspy_sil.h"
-        int main(void) {{
-            while (hils_tick()) {{ {body} }}
-            return 0;
-        }}
-        """
-    )
-    for name in ("brake.c", "hal_sil.c"):
-        (ecus / "firmware" / name).write_text("typedef int nothing;\n")
-    embedded_ecu.build(ecus)
 
 
 def test_frames_of_other_buses(ecus: Path) -> None:
@@ -206,11 +190,13 @@ def test_frames_of_other_buses(ecus: Path) -> None:
 
 
 def compare_with_chart(
-    ecus: Path, body: str, bus: dict[str, Any], node: str | None, variables: list[dict[str, Any]]
+    ecus: Path, body: str, bus: dict[str, Any], variables: list[dict[str, Any]], **ecu: Any
 ) -> str:
     """A program and, as its reference, a chart that copies its input."""
     program(ecus, body)
     (source, target) = (v["name"] for v in variables)
+    if variables[1]["type"] == "Int32":
+        source = f"int({source})"
     chart = {
         "name": "Copy",
         "step": 0.01,
@@ -219,14 +205,10 @@ def compare_with_chart(
         "states": [{"id": "On", "during": f"{target} = {source}"}],
     }
     (ecus / "copy.chart.json").write_text(json.dumps(chart))
-    ecu: dict[str, Any] = {
-        "command": ["firmware/build/brake"],
-        "start": {"x": 0} if source == "x" else {},
-    } | ({"node": node} if node else {})
     edit(
         ecus,
         buses={"bus": bus},
-        ecus={"A": ecu},
+        ecus={"A": {"command": ["firmware/build/brake"], **ecu}},
         compare={"A": {"reference": {"model": "copy.chart.json"}}},
     )
     return f"ecu://{ecus / 'sil.json'}"
@@ -251,11 +233,11 @@ def test_compare_on_lin(ecus: Path, wrong: bool) -> None:
         ecus,
         body,
         {"url": "mem://sil-lin", "codec": fibex, "options": {"channel": "Lin", "strict": False}},
-        "Lamp",
         [
             {"name": "LightCmd.Brightness", "causality": "input", "type": "Float64"},
             {"name": "LightStatus.Current", "causality": "output", "type": "Float64"},
         ],
+        node="Lamp",
     )
     clock = hilspy.Clock()
     with (
@@ -294,7 +276,6 @@ def test_compare_someip_on_udp(ecus: Path, wrong: bool, free_port: int) -> None:
         ecus,
         body,
         {"url": f"udp://127.0.0.1:{free_port}", "codec": someip},
-        None,
         [
             {"name": "x", "causality": "input", "type": "Float64"},
             {
@@ -303,10 +284,8 @@ def test_compare_someip_on_udp(ecus: Path, wrong: bool, free_port: int) -> None:
                 "type": "Int32",
             },
         ],
+        start={"x": 0},
     )
-    chart = json.loads((ecus / "copy.chart.json").read_text())
-    chart["states"][0]["during"] = "VehicleService.changed_Mode_field.Mode = int(x)"
-    (ecus / "copy.chart.json").write_text(json.dumps(chart))
     clock = hilspy.Clock()
     with (
         hilspy.open(f"udp://127.0.0.1:{free_port}?listen", someip) as other,

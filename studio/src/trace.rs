@@ -178,15 +178,14 @@ impl Trace {
                 message: text(&mut f, "message"),
             }),
             "ecu.mismatch" => {
-                let show = |v: Option<&Value>| v.map(ToString::to_string).unwrap_or_default();
                 let (kind, name) = (text(&mut f, "kind"), text(&mut f, "message"));
                 let message = match text(&mut f, "signal") {
                     s if s.is_empty() => format!("{name}: {kind}"),
-                    s => format!(
-                        "{name}.{s} is {}, not {}",
-                        show(f.get("actual")),
-                        show(f.get("expected"))
-                    ),
+                    s => {
+                        let value = |field| show(&s, f.get(field).unwrap_or(&Value::Null));
+                        let (actual, expected) = (value("actual"), value("expected"));
+                        format!("{name}.{s} is {actual}, not {expected}")
+                    }
                 };
                 self.entry(Entry {
                     t,

@@ -1,8 +1,8 @@
 //! Whether an ECU does what its reference does.
 //!
 //! The reference is an ECU of the engine that is on no bus: a [`Wire`] gives
-//! it the frames the ECU received, and takes what it sends. Both sides'
-//! frames are decoded the same way, so a value is compared as it is on the
+//! it the frames the ECU received, and takes what it sends; a [`Tap`] notes
+//! what the ECU sends. Both sides' frames are decoded the same way, so a value is compared as it is on the
 //! bus (scaled and rounded), whatever the two calculate with.
 //!
 //! With the time tolerance T, a frame of the ECU at t needs one of the
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use hilspy_chart::Compare as Config;
 
-use crate::clock::to_ns;
+use crate::clock::{to_ns, Clock};
 use crate::codec::Codec;
 use crate::error::Result;
 use crate::message::{Message, Packet};
@@ -25,26 +25,51 @@ use crate::queue::Queue;
 use crate::transport::Transport;
 use crate::value::Value;
 
-type Fields = Vec<(String, Value)>;
+pub(super) type Fields = Vec<(String, Value)>;
 
-/// The two ends of the reference's connection to a bus.
+/// The frames of an ECU that is compared, or of its reference, on one bus.
 #[derive(Default)]
 pub(super) struct Wire {
-    pub to_reference: Queue,
-    pub from_reference: Queue,
+    /// What the ECU received, for the reference; the two share it.
+    pub received: Arc<Queue>,
+    pub sent: Arc<Queue>,
 }
 
-/// The reference's end.
-pub(super) struct ReferenceEnd(pub Arc<Wire>);
-
-impl Transport for ReferenceEnd {
+/// In place of a bus, for the reference.
+impl Transport for Wire {
     fn send(&self, packet: &Packet) -> Result<()> {
-        self.0.from_reference.push(packet.clone());
+        self.sent.push(packet.clone());
         Ok(())
     }
 
     fn recv(&self, timeout: Option<Duration>) -> Result<Option<Packet>> {
-        self.0.to_reference.pop(timeout)
+        self.received.pop(timeout)
+    }
+}
+
+/// A transport that notes what it has sent.
+pub(super) struct Tap {
+    pub transport: Arc<dyn Transport>,
+    pub sent: Arc<Queue>,
+}
+
+impl Transport for Tap {
+    fn start(&self, clock: Option<&Clock>) -> Result<()> {
+        self.transport.start(clock)
+    }
+
+    fn send(&self, packet: &Packet) -> Result<()> {
+        self.transport.send(packet)?;
+        self.sent.push(packet.clone());
+        Ok(())
+    }
+
+    fn recv(&self, timeout: Option<Duration>) -> Result<Option<Packet>> {
+        self.transport.recv(timeout)
+    }
+
+    fn close(&self) {
+        self.transport.close();
     }
 }
 
@@ -58,8 +83,8 @@ pub(super) fn decode_known(codec: &mut dyn Codec, packet: Packet) -> Result<Vec<
 /// named by its identifier.
 pub(super) fn decode(codec: &mut dyn Codec, packet: Packet) -> Result<Vec<(String, Fields)>> {
     let id = match (packet.can, packet.lin, packet.flexray) {
-        (Some(h), _, _) => format!("0x{:x}", h.id),
-        (_, Some(h), _) => format!("0x{:x}", h.id),
+        (Some(h), _, _) => format!("0x{:X}", h.id),
+        (_, Some(h), _) => format!("0x{:X}", h.id),
         (_, _, Some(h)) => format!("slot {}", h.slot),
         _ => "bytes".into(),
     };
@@ -84,8 +109,9 @@ struct Track {
     pending: VecDeque<Frame>,
     /// The reference's, as far back as they matter.
     expected: VecDeque<Frame>,
-    /// Times of the frames without a partner yet: the ECU's, the reference's.
-    alone: (VecDeque<i64>, VecDeque<i64>),
+    /// Times of the frames without a partner yet.
+    alone_actual: VecDeque<i64>,
+    alone_expected: VecDeque<i64>,
     /// What is wrong now, so that it is reported once: signals by name.
     wrong: BTreeSet<String>,
     /// `missing` or `extra`, likewise.
@@ -137,7 +163,7 @@ impl Comparison {
     pub fn actual(&mut self, at: i64, bus: usize, message: String, fields: Fields) {
         if let Some(t) = self.track(bus, message) {
             t.pending.push_back((at, fields));
-            t.alone.0.push_back(at);
+            t.alone_actual.push_back(at);
         }
     }
 
@@ -145,7 +171,7 @@ impl Comparison {
     pub fn expected(&mut self, at: i64, bus: usize, message: String, fields: Fields) {
         if let Some(t) = self.track(bus, message) {
             t.expected.push_back((at, fields));
-            t.alone.1.push_back(at);
+            t.alone_expected.push_back(at);
         }
     }
 
@@ -154,82 +180,56 @@ impl Comparison {
         let mut found = Vec::new();
         let time = self.time;
         for ((bus, message), t) in &mut self.tracks {
-            let mut unpaired = |t: &mut Option<&'static str>, kind, at| {
-                self.mismatches += 1;
-                if t.replace(kind) != Some(kind) {
-                    found.push(Mismatch {
-                        at,
-                        kind,
-                        bus: *bus,
-                        message: message.clone(),
-                        value: None,
-                    });
-                }
+            let mut report = |at, kind, value| {
+                found.push(Mismatch {
+                    at,
+                    kind,
+                    bus: *bus,
+                    message: message.clone(),
+                    value,
+                });
             };
-            loop {
-                let (actual, expected) = (t.alone.0.front(), t.alone.1.front());
-                match (actual.copied(), expected.copied()) {
-                    (Some(a), Some(e)) if (a - e).abs() <= time => {
-                        t.alone.0.pop_front();
-                        t.alone.1.pop_front();
-                        t.unpaired = None;
-                    }
-                    (Some(a), e) if a + time <= now && e.is_none_or(|e| a < e) => {
-                        t.alone.0.pop_front();
-                        unpaired(&mut t.unpaired, "extra", a);
-                    }
-                    (a, Some(e)) if e + time <= now && a.is_none_or(|a| e < a) => {
-                        t.alone.1.pop_front();
-                        unpaired(&mut t.unpaired, "missing", e);
-                    }
-                    _ => break,
+            while let Some((at, unpaired)) = t.pair(time, now) {
+                self.mismatches += i64::from(unpaired.is_some());
+                if let Some(kind) = unpaired.filter(|_| t.unpaired != unpaired) {
+                    report(at, kind, None);
                 }
+                t.unpaired = unpaired;
             }
             while t.pending.front().is_some_and(|(at, _)| at + time <= now) {
                 let (at, fields) = t.pending.pop_front().expect("there is one");
                 self.frames += 1;
-                // The value at the beginning, then those that came within.
-                while t.expected.get(1).is_some_and(|(e, _)| *e <= at - time) {
-                    t.expected.pop_front();
-                }
+                t.forget_before(at - time);
                 let within: Vec<&Fields> = t
                     .expected
                     .iter()
                     .take_while(|(e, _)| *e <= at + time)
                     .map(|(_, f)| f)
                     .collect();
-                let mut bad = false;
                 let Some(last) = within.last() else { continue };
+                let mut bad = false;
                 for (signal, expected) in *last {
                     let full = format!("{message}.{signal}");
                     if self.ignore.contains(&full) {
                         continue;
                     }
-                    let field =
-                        |f: &Fields| f.iter().find(|(n, _)| n == signal).map(|x| x.1.clone());
-                    let actual = field(&fields).unwrap_or(Value::Null);
-                    let right: Vec<Value> = within.iter().filter_map(|f| field(f)).collect();
-                    if is_right(&actual, &right, self.tolerance.get(&full).copied()) {
+                    let actual = field(&fields, signal).unwrap_or(&Value::Null);
+                    let right: Vec<&Value> =
+                        within.iter().filter_map(|f| field(f, signal)).collect();
+                    if is_right(actual, &right, self.tolerance.get(&full).copied()) {
                         t.wrong.remove(signal);
                         continue;
                     }
                     bad = true;
                     if t.wrong.insert(signal.clone()) {
-                        found.push(Mismatch {
-                            at,
-                            kind: "value",
-                            bus: *bus,
-                            message: message.clone(),
-                            value: Some((signal.clone(), expected.clone(), actual)),
-                        });
+                        let value = (signal.clone(), expected.clone(), actual.clone());
+                        report(at, "value", Some(value));
                     }
                 }
                 self.mismatches += i64::from(bad);
             }
             if t.pending.is_empty() {
-                while t.expected.get(1).is_some_and(|(e, _)| *e <= now - time) {
-                    t.expected.pop_front();
-                }
+                t.forget_before(now - time);
             }
         }
         found.sort_by_key(|m| m.at);
@@ -237,14 +237,50 @@ impl Comparison {
     }
 }
 
-fn is_right(actual: &Value, right: &[Value], tolerance: Option<f64>) -> bool {
-    if right.contains(actual) {
+impl Track {
+    /// Take the next frame, with its partner or, once none can come any more,
+    /// alone: its time, and `extra` or `missing` if it is alone.
+    fn pair(&mut self, time: i64, now: i64) -> Option<(i64, Option<&'static str>)> {
+        let actual = self.alone_actual.front().copied();
+        let expected = self.alone_expected.front().copied();
+        match (actual, expected) {
+            (Some(a), Some(e)) if (a - e).abs() <= time => {
+                self.alone_actual.pop_front();
+                self.alone_expected.pop_front();
+                Some((a, None))
+            }
+            (Some(a), e) if a + time <= now && e.is_none_or(|e| a < e) => {
+                self.alone_actual.pop_front();
+                Some((a, Some("extra")))
+            }
+            (a, Some(e)) if e + time <= now && a.is_none_or(|a| e < a) => {
+                self.alone_expected.pop_front();
+                Some((e, Some("missing")))
+            }
+            _ => None,
+        }
+    }
+
+    /// Drop what the reference sent before the frame that was the last at `at`.
+    fn forget_before(&mut self, at: i64) {
+        while self.expected.get(1).is_some_and(|(e, _)| *e <= at) {
+            self.expected.pop_front();
+        }
+    }
+}
+
+fn field<'a>(fields: &'a Fields, name: &str) -> Option<&'a Value> {
+    fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+}
+
+fn is_right(actual: &Value, right: &[&Value], tolerance: Option<f64>) -> bool {
+    if right.contains(&actual) {
         return true;
     }
     let Some(a) = actual.as_f64() else {
         return false;
     };
-    let mut numbers = right.iter().filter_map(Value::as_f64);
+    let mut numbers = right.iter().filter_map(|v| v.as_f64());
     let Some(tolerance) = tolerance else {
         // 3 and 3.0 are the same.
         return numbers.any(|r| r == a);

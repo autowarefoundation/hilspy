@@ -199,6 +199,17 @@ impl Channel {
     /// ([`telemetry::init_from_env`]); a channel's metrics carry its URL
     /// (without the query) as `bus` and the codec's name as `codec`.
     pub fn open_on(url: &str, codec: &str, options: Options, clock: Option<Clock>) -> Result<Self> {
+        Self::open_through(url, codec, options, clock, |transport| transport)
+    }
+
+    /// [`Channel::open_on`] with something between it and the transport.
+    pub(crate) fn open_through(
+        url: &str,
+        codec: &str,
+        options: Options,
+        clock: Option<Clock>,
+        wrap: impl FnOnce(Arc<dyn Transport>) -> Arc<dyn Transport>,
+    ) -> Result<Self> {
         telemetry::init_from_env()?;
         let endpoint = Endpoint::parse(url)?;
         let spec = CodecSpec::parse(codec, Options::new())?;
@@ -209,7 +220,7 @@ impl Channel {
             &spec.name,
         );
         let codec = codec::open(codec, options)?;
-        let transport = transport::open(url)?;
+        let transport = wrap(transport::open(url)?);
         transport.start(clock.as_ref())?;
         Ok(Self::build(transport, codec, clock, metrics))
     }

@@ -184,6 +184,16 @@ fn systems_with_embedded_code_and_references() {
         (r#"{"model": "a.fmu", "timeout": 1}"#, "", "timeout"),
         (r#"{"command": ["a"], "cycle": {"M": 1}}"#, "", "of a model"),
         (
+            r#"{"command": ["a"], "start": {"a b": 1}}"#,
+            "",
+            "without spaces",
+        ),
+        (
+            r#"{"command": ["a"], "start": {"a": "b"}}"#,
+            "",
+            "not a number",
+        ),
+        (
             code,
             r#""C": {"reference": {"model": "a.fmu"}}"#,
             "unknown ECU",

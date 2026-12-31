@@ -93,6 +93,17 @@ impl Ecu {
             if let Some(s) = self.timeout {
                 check_period("the timeout", s)?;
             }
+            for (input, value) in &self.start {
+                // It goes into a line of text, and into a buffer in C.
+                if input.is_empty() || input.len() > 255 || input.contains(char::is_whitespace) {
+                    return Err(format!(
+                        "start: {input:?} is not a name of up to 255 bytes without spaces"
+                    ));
+                }
+                if !value.is_number() && !value.is_boolean() {
+                    return Err(format!("start: {input:?} is not a number or a boolean"));
+                }
+            }
         }
         for (message, s) in &self.cycle {
             check_period(&format!("cycle: that of {message}"), *s)?;
