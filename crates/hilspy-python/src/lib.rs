@@ -27,6 +27,8 @@ fn _hilspy(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ecu::check_chart, m)?)?;
     m.add_function(wrap_pyfunction!(ecu::explore_chart, m)?)?;
     m.add_function(wrap_pyfunction!(ecu::replay_chart, m)?)?;
+    m.add_function(wrap_pyfunction!(ecu::explore_system, m)?)?;
+    m.add_function(wrap_pyfunction!(ecu::replay_system, m)?)?;
     m.add_function(wrap_pyfunction!(ecu::compiler, m)?)?;
     m.add_function(wrap_pyfunction!(ecu::describe_network, m)?)?;
     Ok(())

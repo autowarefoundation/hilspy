@@ -72,6 +72,34 @@ pub(crate) fn replay_chart(
         .py()
 }
 
+/// Look for inputs with which an ECU of the system file `system` is not as
+/// its reference (`hilspy_core::ecu::contrast`).
+#[pyfunction(name = "_explore_system")]
+pub(crate) fn explore_system(
+    py: Python<'_>,
+    system: PathBuf,
+    ecu: Option<&str>,
+    search: &str,
+    current: PathBuf,
+) -> PyResult<String> {
+    py.detach(|| ecu::contrast(&system, ecu, &ecu::Search::parse(search)?, &current))
+        .py()
+}
+
+/// Run them again with the inputs of a `report` of `_explore_system`
+/// (`hilspy_core::ecu::replay_contrast`).
+#[pyfunction(name = "_replay_system")]
+pub(crate) fn replay_system(
+    py: Python<'_>,
+    system: PathBuf,
+    ecu: Option<&str>,
+    report: &str,
+    current: PathBuf,
+) -> PyResult<String> {
+    py.detach(|| ecu::replay_contrast(&system, ecu, report, &current))
+        .py()
+}
+
 /// The nodes, messages and signals of a bus of a system file (its JSON
 /// object), `null` without a network description; `directory` is that of
 /// the system file.

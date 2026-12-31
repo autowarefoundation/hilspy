@@ -1,8 +1,10 @@
-"""hilspy.fuzz: inputs that make the transitions of a chart happen."""
+"""hilspy.fuzz: inputs that make the transitions of a chart happen, or with
+which embedded code is not as its chart."""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ import pytest
 import hilspy
 from hilspy import fuzz
 from hilspy._hilspy import _check_chart
+from hilspy.examples import embedded_ecu
 
 ECUS = Path(hilspy.__file__).parent / "examples" / "ecus"
 
@@ -91,8 +94,14 @@ def test_what_is_not_found_is_said(tmp_path: Path, capsys: pytest.CaptureFixture
     ("action", "what"),
     [("if (key == 42) abort();", "ends the program"), ("while (key == 42) {}", "never returns")],
 )
-def test_code_that_does_not_survive(action: str, what: str) -> None:
-    report = fuzz.explore(json.dumps(chart(action)), {"seconds": 60}, stuck=2.0)
+def test_code_that_does_not_survive(
+    action: str, what: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fuzz, "STUCK", 2.0)
+    path, found = tmp_path / "drive.chart.json", tmp_path / "found.json"
+    path.write_text(json.dumps(chart(action)))
+    assert fuzz.main([str(path), "--seconds", "60", "--output", str(found)]) == 1
+    report = json.loads(found.read_text())
     assert what in report["error"]
     assert 42 in [change["set"].get("key") for change in report["inputs"]]
 
@@ -178,3 +187,77 @@ def test_mistakes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit) as e:
             fuzz.main(arguments)
         assert e.value.code == 2
+
+
+embedded = pytest.mark.skipif(os.name == "nt", reason="embedded code needs a Unix")
+
+
+@pytest.fixture
+def ecus(tmp_path: Path) -> Path:
+    return embedded_ecu.copy(tmp_path / "ecus")
+
+
+@embedded
+def test_the_right_code_has_no_difference(ecus: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    embedded_ecu.build(ecus)
+    assert fuzz.main([str(ecus / "sil.json"), "--seconds", "8"]) == 0
+    printed = capsys.readouterr().out
+    assert "BRAKE and its reference: 0 differences" in printed
+    assert "6 of 6 transitions taken" in printed
+
+
+@embedded
+@pytest.mark.parametrize("bug", [1, 2, 3, 4, 5])
+def test_every_bug_is_found_and_stays_mended(
+    ecus: Path, bug: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    embedded_ecu.build(ecus, bug)
+    system, found = str(ecus / "sil.json"), ecus / "found.json"
+    # It ends at the first difference.
+    assert fuzz.main([system, "--seconds", "20", "--output", str(found)]) == 1
+    difference = json.loads(found.read_text())["differences"][0]
+    assert (difference["kind"], difference["message"]) == ("value", "BrakeState")
+    assert fuzz.main([system, "--replay", str(found)]) == 1
+    assert "FAILED at" in capsys.readouterr().out
+    embedded_ecu.build(ecus)
+    assert fuzz.main([system, "--replay", str(found)]) == 0
+
+
+@embedded
+@pytest.mark.parametrize("code", ["abort();", "for (;;) {}"])
+def test_embedded_code_that_does_not_survive(ecus: Path, code: str) -> None:
+    source = ecus / "firmware" / "brake.c"
+    begin = "    uint8_t demand;\n"
+    text = source.read_text()
+    assert begin in text
+    # At the speed of a train, which only the network description allows.
+    text = text.replace(begin, f"{begin}    if (speed > 50000) {{ {code} }}\n")
+    source.write_text("#include <stdlib.h>\n" + text)
+    embedded_ecu.build(ecus)
+    system = json.loads((ecus / "sil.json").read_text())
+    system["ecus"]["BRAKE"]["timeout"] = 0.5
+    (ecus / "sil.json").write_text(json.dumps(system))
+    found = ecus / "found.json"
+    arguments = [str(ecus / "sil.json"), "--seconds", "20", "--output", str(found)]
+    assert fuzz.main(arguments) == 1
+    [difference] = json.loads(found.read_text())["differences"]
+    assert difference["kind"] == "error" and "BRAKE" in difference["error"]
+    speeds = [c["set"].get("VehicleState.Speed", 0) for c in difference["inputs"]]
+    assert max(speeds) > 500
+    # Within what is possible there is none.
+    assert fuzz.main([*arguments[:2], "5", "--range", "VehicleState.Speed=0:300"]) == 0
+
+
+@embedded
+def test_mistakes_with_a_system(ecus: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    embedded_ecu.build(ecus)
+    system = str(ecus / "sil.json")
+    (ecus / "report.json").write_text('{"transitions": []}')
+    for arguments, expected in [
+        ([str(ecus / "system.json")], "the system compares no ECU"),
+        ([system, "--ecu", "VCU"], "it does not name ECU VCU"),
+        ([system, "--range", "horn=0:1"], "there is no input horn"),
+        ([system, "--replay", str(ecus / "report.json")], "no inputs to replay"),
+    ]:
+        assert fuzz.main(arguments) == 2
+        assert expected in capsys.readouterr().err

@@ -353,20 +353,31 @@ of its own.
   reads it back); `3` is the place in the chart, so a viewer can point at it.
   `log` of an ECU selects the categories; `fmi-rs` has no
   `fmi2SetDebugLogging`, so those of an FMI 2.0 FMU are filtered here.
-* **Fuzzing** (`explore.rs`, `python -m hilspy.fuzz`): LibAFL looks for inputs
-  that make each transition happen; the corpus, the scheduling, the feedback
-  and most mutations are its own. Ours are the meaning of its bytes (changes
-  of an input and the time until the next; often a number written in the
-  chart's code, as limits are), one mutation that puts whole changes in, and
-  what counts as new: transitions, pairs of them, active states, the size of
-  the variables, and the branches of the C code. For these the FMU is
-  compiled with `-fsanitize-coverage=trace-pc` and without optimization
-  (`build_covered`), so that `a && b` has a branch for `a`; a compiler that
-  cannot do it gives the rest. The FMU runs in the process, tens of thousands
-  of times in some seconds, so the program does it in a process of its own
-  and writes the inputs of each run to a file first: they are there after a
-  crash. Its report is what `--replay` reads (`replay`), so what was found is
-  a regression test without another format. LibAFL 0.16 needs a newer Rust than `rust-version`.
+* **Fuzzing** (`explore/`, `python -m hilspy.fuzz`): LibAFL looks for inputs;
+  the corpus, the scheduling, the feedback and most mutations are its own.
+  Ours are the meaning of its bytes (changes of an input and the time until
+  the next; often a number written in the chart's code, as limits are), one
+  mutation that puts whole changes in, and what counts as new: transitions,
+  pairs of them, active states, the size of the variables, and the branches of
+  the C code. For these the FMU is compiled with
+  `-fsanitize-coverage=trace-pc` and without optimization (`build_covered`),
+  so that `a && b` has a branch for `a`; a compiler that cannot do it gives
+  the rest. Two things (`Subject`) are searched:
+  * a chart alone (`chart.rs`) for how each transition happens. It runs
+    thousands of times in a second.
+  * an ECU beside its reference (`pair.rs`) for a difference: the chart is
+    the oracle, so nobody has to write down what is right. They run in the
+    engine as in any comparison, but only the two of them and on `mem://`
+    buses, where the search takes the place of the other ECUs. A run takes
+    some 10 ms, as embedded code is a process that starts anew, so the chart
+    first runs alone with the same messages (`Alone`), and the inputs that led
+    it to something new are where the comparison begins. The feedback is the
+    chart's then, too.
+
+  The search is in a process of its own that writes the inputs of each run to
+  a file first: they are there after a chart's code has crashed it. The report
+  is what `--replay` reads, so what was found is a regression test without
+  another format. LibAFL 0.16 needs a newer Rust than `rust-version`.
 * **Studio**: the page is Rust (Leptos) compiled to WebAssembly in `studio/`,
   a workspace of its own so that its dependencies stay out of the library's.
   It uses `hilspy-chart` itself: what it accepts is what builds. The server

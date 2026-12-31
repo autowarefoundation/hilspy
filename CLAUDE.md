@@ -60,7 +60,7 @@ uv run tools/setup_host.py --dashboard --no-v4l2   # docker pull the image of th
   (`code.rs`): do not parse or translate them, and add no syntax of our own.
   The files (`*.chart.json`, `system.json`), the `ecu.*` trace messages and the
   text of a transition's log message are interfaces: keep them compatible.
-- `python -m hilspy.fuzz` (`ecu/explore.rs`) searches with LibAFL: use what it
+- `python -m hilspy.fuzz` (`ecu/explore/`) searches with LibAFL: use what it
   has, do not write a fuzzer of our own. Its report (`--output`) and its exit
   status are interfaces.
 - Embedded code as an ECU (`"command"`): `python/hilspy/include/hilspy_sil.h`

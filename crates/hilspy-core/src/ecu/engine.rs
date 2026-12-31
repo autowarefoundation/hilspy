@@ -115,6 +115,8 @@ struct Transmit {
 
 #[derive(Default)]
 struct Receive {
+    /// Its place in [`Ecu::buses`].
+    bus: usize,
     signals: Vec<Signal>,
     /// The variable `Message.rx_age`.
     age: Option<usize>,
@@ -158,6 +160,15 @@ struct Ecu {
     warnings: Vec<String>,
 }
 
+/// What the trace has.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub(super) enum Level {
+    Nothing,
+    /// Without the values of variables and the messages.
+    Results,
+    All,
+}
+
 /// An ECU and its reference.
 struct Pair {
     /// Their places in [`Engine::ecus`].
@@ -177,7 +188,7 @@ struct Engine {
     /// the trace gives it.
     origin: i64,
     origin_time: f64,
-    trace: bool,
+    trace: Level,
 }
 
 fn str(s: impl Into<String>) -> Value {
@@ -240,6 +251,16 @@ impl Ecus {
         let path = Path::new(&endpoint.address);
         let system = read(path, System::parse)?;
         let dir = path.parent().unwrap_or(Path::new("")).to_owned();
+        if !trace && !system.compare.is_empty() {
+            return Err(Error::Config(
+                "compare: its result is in the trace, which ?trace=false turns off".into(),
+            ));
+        }
+        Self::new(system, dir, if trace { Level::All } else { Level::Nothing })
+    }
+
+    /// `dir` is where the files of `system` are.
+    pub(super) fn new(system: System, dir: PathBuf, trace: Level) -> Result<Self> {
         let mut networks = BTreeMap::new();
         for (name, bus) in &system.buses {
             let network =
@@ -248,11 +269,6 @@ impl Ecus {
         }
         let work = tempfile::tempdir()?;
         let built = build_charts(&system, &dir, work.path())?;
-        if !trace && !system.compare.is_empty() {
-            return Err(Error::Config(
-                "compare: its result is in the trace, which ?trace=false turns off".into(),
-            ));
-        }
         let load = |name: &str, of: &Config, node: &Config| {
             let file = built.get(of.model.as_str());
             let file = file.cloned().unwrap_or_else(|| dir.join(&of.model));
@@ -310,6 +326,53 @@ impl Ecus {
             }),
             thread: Mutex::new(None),
         })
+    }
+
+    /// The bus signals the reference of the only compared ECU takes: the
+    /// variable, the bus, the message and the signal ([`RX_AGE`] too).
+    pub(super) fn signals_compared(&self) -> Vec<(Variable, String, String, String)> {
+        let engine = self.shared.engine.lock().unwrap();
+        let Some(ecu) = engine.as_ref().and_then(Engine::reference) else {
+            return Vec::new();
+        };
+        let mut all = Vec::new();
+        for (message, r) in &ecu.receive {
+            let mut add = |i: usize, signal: &str| {
+                let variable = ecu.model.variables()[i].clone();
+                let bus = ecu.buses[r.bus].clone();
+                all.push((variable, bus, message.clone(), signal.to_owned()));
+            };
+            r.signals.iter().for_each(|s| add(s.variable, &s.name));
+            r.age.into_iter().for_each(|i| add(i, RX_AGE));
+        }
+        all
+    }
+
+    /// The variables of an ECU.
+    pub(super) fn variables(&self, ecu: &str) -> Vec<Variable> {
+        self.shared.ports[ecu].variables.clone()
+    }
+
+    /// Nanoseconds between the steps of the only compared ECU, whether it
+    /// still runs, and how many of its frames were compared.
+    pub(super) fn compared(&self) -> (i64, bool, i64) {
+        let engine = self.shared.engine.lock().unwrap();
+        let pair = engine
+            .as_ref()
+            .and_then(|e| e.pairs.first().map(|p| (e, p)));
+        pair.map_or((0, false, 0), |(e, p)| {
+            let ecu = &e.ecus[p.ecu];
+            (ecu.step, ecu.running, p.comparison.frames)
+        })
+    }
+
+    /// Look at the FMU of the reference of the only compared ECU.
+    pub(super) fn reference<T>(&self, look: impl FnOnce(&Fmu) -> T) -> Option<T> {
+        let engine = self.shared.engine.lock().unwrap();
+        match &engine.as_ref()?.reference()?.model {
+            Model::Fmu(fmu) => Some(look(fmu)),
+            Model::Process(_) => None,
+        }
     }
 }
 
@@ -478,6 +541,10 @@ fn run(shared: &Shared, mut next: i64) {
 }
 
 impl Engine {
+    fn reference(&self) -> Option<&Ecu> {
+        self.pairs.first().map(|p| &self.ecus[p.reference])
+    }
+
     fn next(&self) -> Option<i64> {
         self.ecus.iter().filter(|e| e.running).map(|e| e.next).min()
     }
@@ -490,7 +557,7 @@ impl Engine {
         ecu: Option<&str>,
         fields: Vec<(String, Value)>,
     ) {
-        if !self.trace {
+        if self.trace == Level::Nothing {
             return;
         }
         let t = self.origin_time + (at - self.origin) as f64 * 1e-9;
@@ -604,7 +671,7 @@ impl Engine {
             .filter(|e| e.running && (which == Which::All || e.next <= at))
         {
             let mut out = Trace {
-                on: self.trace,
+                level: self.trace,
                 entries: Vec::new(),
             };
             let result = work(ecu, &mut out);
@@ -639,13 +706,17 @@ enum Which {
 /// What an ECU reports: names of trace messages and their fields. Off,
 /// nothing is made of it.
 struct Trace {
-    on: bool,
+    level: Level,
     entries: Vec<(&'static str, Fields)>,
 }
 
 impl Trace {
     fn add(&mut self, name: &'static str, fields: impl FnOnce() -> Fields) {
-        if self.on {
+        let needs = match name {
+            "ecu.message" | "ecu.values" => Level::All,
+            _ => Level::Results,
+        };
+        if self.level >= needs {
             self.entries.push((name, fields()));
         }
     }
@@ -809,6 +880,7 @@ impl Ecu {
             };
             if input {
                 let r = self.receive.entry(message.to_owned()).or_default();
+                r.bus = bus;
                 if special {
                     r.age = Some(i);
                 } else {
@@ -952,7 +1024,7 @@ impl Ecu {
 
     /// Report the variables that changed.
     fn show(&mut self, out: &mut Trace) -> Result<()> {
-        if !out.on {
+        if out.level < Level::All {
             return Ok(());
         }
         let mut changed = Vec::new();
@@ -995,7 +1067,11 @@ impl Ecu {
                     if let Model::Process(process) = &mut self.model {
                         process.receive(i, packet);
                         // Decoded for the trace only.
-                        if let Some(rx) = self.decoders[i].rx.as_mut().filter(|_| out.on) {
+                        if let Some(rx) = self.decoders[i]
+                            .rx
+                            .as_mut()
+                            .filter(|_| out.level == Level::All)
+                        {
                             match decode_known(&mut **rx, packet.clone()) {
                                 Ok(all) => all
                                     .into_iter()
@@ -1119,7 +1195,7 @@ impl Ecu {
         if let Err(e) = channel.send(&Message::raw(packet.clone())) {
             return out.error(format!("sending: {e}"));
         }
-        if !out.on {
+        if out.level == Level::Nothing {
             // Nobody asks what it was: a comparison needs the trace.
             return;
         }
