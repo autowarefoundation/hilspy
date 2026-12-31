@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import random
 import socket
 from pathlib import Path
 
@@ -24,15 +25,19 @@ def mem() -> str:
 
 @pytest.fixture
 def free_port() -> int:
-    """A port free for TCP and for UDP: Windows reserves ranges of each apart."""
-    for _ in range(100):
+    """A port free for TCP and for UDP: Windows reserves ranges of each apart.
+
+    Not one that the system chooses: Windows gives them in order, so that all
+    tried may be in one range reserved for UDP. These are below those that
+    any system gives to connections.
+    """
+    for port in random.sample(range(20_000, 32_768), 100):
         with (
             socket.socket() as tcp,
             socket.socket(type=socket.SOCK_DGRAM) as udp,
         ):
-            tcp.bind(("127.0.0.1", 0))
-            port: int = tcp.getsockname()[1]
             try:
+                tcp.bind(("127.0.0.1", port))
                 udp.bind(("127.0.0.1", port))
             except OSError:
                 continue
