@@ -136,3 +136,76 @@ def test_find_and_look_at_a_difference(tmp_path: Path) -> None:
         embedded_ecu.build(ecus)
         page.set_input_files(".differences-report", report)
         page.wait_for_selector(".notice:has-text('no difference with these inputs')")
+
+
+# What is drawn over what, as the browser lays out the text: labels over
+# anything, code and names over the border of their state.
+OVERLAPS = """() => {
+  const box = (e) => {
+    const b = e.getBBox();
+    return {x: b.x + 1, y: b.y + 2, r: b.x + b.width - 1, b: b.y + b.height - 3};
+  };
+  const meet = (a, b) => a.x < b.r && b.x < a.r && a.y < b.b && b.y < a.b;
+  const holds = (a, b) => b.x >= a.x && b.y >= a.y && b.r <= a.r && b.b <= a.b;
+  const all = (s) => [...document.querySelectorAll('.canvas ' + s)];
+  const labels = all('.label'), texts = all('.state .title, .state .code'), found = [];
+  for (const [i, l] of labels.entries()) {
+    const a = box(l), name = l.textContent;
+    for (const o of labels.slice(i + 1)) if (meet(a, box(o))) found.push([name, o.textContent]);
+    for (const o of texts) if (meet(a, box(o))) found.push([name, o.textContent]);
+    for (const s of all('.state > rect:first-child')) {
+      const b = box(s);
+      if (meet(a, b) && !(s.parentNode.matches('.composite') && holds(b, a)))
+        found.push([name, 'state ' + s.parentNode.dataset.state]);
+    }
+    for (const p of all('.transition .line, .initial path')) {
+      const n = p.getTotalLength();
+      for (let d = 0; d <= n; d += 2) {
+        const {x, y} = p.getPointAtLength(d);
+        if (x > a.x && x < a.r && y > a.y && y < a.b) { found.push([name, 'a line']); break; }
+      }
+    }
+  }
+  for (const t of texts) {
+    const a = box(t);
+    for (const p of all('.transition .line, .initial path')) {
+      const n = p.getTotalLength();
+      for (let d = 0; d <= n; d += 2) {
+        const {x, y} = p.getPointAtLength(d);
+        if (x > a.x && x < a.r && y > a.y && y < a.b) {
+          found.push([t.textContent, 'a line']);
+          break;
+        }
+      }
+    }
+  }
+  for (const t of all('.state .code')) {
+    if (!holds(box(t.parentNode.firstElementChild), box(t))) found.push([t.textContent, 'border']);
+  }
+  return found;
+}"""
+
+
+def test_nothing_is_drawn_over_a_text(page: Any, directory: Path) -> None:  # noqa: F811
+    for ecu in ("VCU", "ADAS", "BRAKE"):
+        page.click(f'.ecus button:has-text("{ecu}")')
+        page.wait_for_selector(".canvas .label")
+        assert page.evaluate(OVERLAPS) == [], ecu
+    # Also with long guards both ways, wide characters, and a state moved
+    # onto where the labels were.
+    page.click('.ecus button:has-text("VCU")')
+    page.click(".canvas .state:not(.composite) .title")
+    code = page.locator('.field:has-text("entry") textarea').first
+    code.fill("/* 幅の広い文字も枠の中に収まるように短くして表示する. 長い説明の例. */")
+    code.blur()
+    page.wait_for_selector('.canvas .code:has-text("幅の広い")')
+    assert page.evaluate(OVERLAPS) == []
+    # Next to where it was: far enough for the lines to go elsewhere.
+    title = page.locator(".canvas .state:not(.composite) .title").first.bounding_box()
+    page.mouse.move(title["x"] + 5, title["y"] + 5)
+    page.mouse.down()
+    for step in range(1, 6):
+        page.mouse.move(title["x"] + 5 + 25 * step, title["y"] + 5 + 12 * step)
+        assert page.evaluate(OVERLAPS) == []
+    page.mouse.up()
+    assert page.evaluate(OVERLAPS) == []
