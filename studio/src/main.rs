@@ -265,6 +265,9 @@ fn add_ecu(store: Store) {
 
 /// Give an ECU another name.
 fn rename_ecu(store: Store, old: &str) {
+    if !store.system.with_untracked(|s| s.ecus.contains_key(old)) {
+        return store.fail("a reference has the name of its ECU");
+    }
     let answer = window().prompt_with_message_and_default("Name of the ECU", old);
     let Ok(Some(new)) = answer else { return };
     let new = new.trim().to_owned();
@@ -277,6 +280,9 @@ fn rename_ecu(store: Store, old: &str) {
     store.edit_system("", |s| {
         if let Some(e) = s.ecus.remove(old) {
             s.ecus.insert(new.clone(), e);
+        }
+        if let Some(c) = s.compare.remove(old) {
+            s.compare.insert(new.clone(), c);
         }
     });
     store.select_ecu(Some(new));
@@ -330,7 +336,7 @@ fn Overview() -> impl IntoView {
                         </button></h2>
                         <MiniChart ecu=name.clone()/>
                         <Show when=move || !store.has_chart(&name)>
-                            <p class="hint">"An FMU without a chart: see its signals"</p>
+                            <p class="hint">"Without a chart: see its signals"</p>
                         </Show>
                     </article>
                 }
@@ -350,7 +356,7 @@ fn Chosen(ecu: String) -> impl IntoView {
     let has_chart = Memo::new(move |_| store.has_chart(&name));
     view! {
         <Show when=move || has_chart.get() fallback=|| view! {
-            <p class="hint">"This FMU holds no chart to show. Its variables are under Signals."</p>
+            <p class="hint">"It has no chart to show. Its variables are under Signals."</p>
         }>
             <Editor ecu=ecu.clone()/>
         </Show>

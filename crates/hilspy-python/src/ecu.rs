@@ -95,8 +95,9 @@ pub(crate) fn replay_system(
     ecu: Option<&str>,
     report: &str,
     current: PathBuf,
+    trace: Option<PathBuf>,
 ) -> PyResult<String> {
-    py.detach(|| ecu::replay_contrast(&system, ecu, report, &current))
+    py.detach(|| ecu::replay_contrast(&system, ecu, report, &current, trace.as_deref()))
         .py()
 }
 

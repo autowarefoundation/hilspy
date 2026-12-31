@@ -134,6 +134,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/check":
             self._json(project.check(body["chart"]))
             return
+        if path == "/api/fuzz":
+            self._json(
+                project.fuzz(str(body["ecu"]), float(body["seconds"]), int(body.get("seed", 0)))
+            )
+            return
+        if path == "/api/replay":
+            self._json(project.replay(str(body["ecu"]), body["difference"]))
+            return
         if path == "/api/save":
             project.save(body["system"], body["charts"])
         elif path == "/api/network":

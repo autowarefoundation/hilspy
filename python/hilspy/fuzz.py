@@ -82,23 +82,33 @@ def _worker(directory: Path) -> None:
         if model.name.endswith(_CHART_SUFFIX):
             run = _replay_chart if job["replay"] else _explore_chart
             report = run(model.read_text(encoding="utf-8"), text, current)
+        elif job["replay"]:
+            report = _replay_system(model, ecu, text, current, job["trace"])
         else:
-            run_system = _replay_system if job["replay"] else _explore_system
-            report = run_system(model, ecu, text, current)
+            report = _explore_system(model, ecu, text, current)
     except (hilspy.Error, OSError, ValueError) as e:
         report = json.dumps({"error": str(e)})
     (directory / "report.json").write_text(report, encoding="utf-8")
 
 
-def _run(model: Path, text: str, *, replay: bool = False, ecu: str | None = None) -> dict[str, Any]:
+def _run(
+    model: Path,
+    text: str,
+    *,
+    replay: bool = False,
+    ecu: str | None = None,
+    trace: Path | None = None,
+) -> dict[str, Any]:
     """The report of a search (`text`: how) or replay (`text`: a report); of one
     that failed, an ``error`` and, if the chart's code is to blame, the ``inputs``
-    that show it, run ``until`` then."""
+    that show it, run ``until`` then. What the ECUs of a system do in a replay
+    goes to the file `trace`, as the JSON lines of ``ecu://``."""
     stuck = STUCK if model.name.endswith(_CHART_SUFFIX) else STUCK_SYSTEM
     with tempfile.TemporaryDirectory() as name:
         directory = Path(name)
         current = directory / "current"
         job = {"model": str(model), "ecu": ecu, "text": text, "replay": replay}
+        job["trace"] = None if trace is None else str(trace)
         (directory / "job.json").write_text(json.dumps(job), encoding="utf-8")
         process = subprocess.Popen(
             [sys.executable, "-m", "hilspy.fuzz", "--worker", name],

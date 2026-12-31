@@ -203,11 +203,16 @@ BA_ "GenMsgCycleTime" BO_ 2 10;
     let speed = d["inputs"].to_string();
     assert!(speed.contains("250.5") || speed.contains("251"), "{speed}");
 
+    let trace = dir.path().join("trace.jsonl");
     let again = || -> serde_json::Value {
-        let r = replay_contrast(&path, None, &found, &current).unwrap();
+        let r = replay_contrast(&path, None, &found, &current, Some(&trace)).unwrap();
         serde_json::from_str(&r).unwrap()
     };
     assert_eq!(again()["failed"].as_array().unwrap().len(), 1);
+    let lines = std::fs::read_to_string(&trace).unwrap();
+    for what in ["ecu.info", "ecu.values", "ecu.message", "ecu.mismatch"] {
+        assert!(lines.contains(what), "{what}");
+    }
     write("ecu.chart.json", &chart("250"));
     assert_eq!(again(), json!({"replayed": 1, "failed": []}));
 }

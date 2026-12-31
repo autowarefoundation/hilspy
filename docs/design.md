@@ -374,6 +374,10 @@ of its own.
     it to something new are where the comparison begins. The feedback is the
     chart's then, too.
 
+  The studio shows a difference by running it again (`replay_contrast` with a
+  `trace`, the JSON lines of `ecu://`) and opening that as a log: the report
+  holds only the inputs, and the code may have changed since.
+
   The search is in a process of its own that writes the inputs of each run to
   a file first: they are there after a chart's code has crashed it. The report
   is what `--replay` reads, so what was found is a regression test without
