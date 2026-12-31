@@ -66,7 +66,7 @@ pub fn build_fmu(chart: &Chart, fmu: &Path) -> Result<()> {
 }
 
 /// A command: a program and its first arguments.
-type Compiler = (PathBuf, Vec<String>);
+pub type Compiler = (PathBuf, Vec<String>);
 type Find = Box<dyn Fn() -> Option<Compiler> + Send + Sync>;
 
 static FALLBACK: OnceLock<Find> = OnceLock::new();
@@ -79,7 +79,7 @@ pub fn set_fallback_compiler(find: impl Fn() -> Option<Compiler> + Send + Sync +
 
 /// The C compiler: `$CC` (with its arguments), the first one installed, or
 /// the fallback.
-fn compiler() -> Result<Compiler> {
+pub fn compiler() -> Result<Compiler> {
     find_compiler(
         &std::env::var("CC").unwrap_or_default(),
         &std::env::var_os("PATH").unwrap_or_default(),
@@ -112,7 +112,7 @@ pub(super) fn find_compiler(
         .or_else(fallback)
         .ok_or_else(|| {
             Error::Config(format!(
-                "building an FMU from a state chart needs a C compiler: \
+                "building an ECU needs a C compiler: \
                  pip install \"hilspy[ecu]\" brings one, or install {} or set $CC",
                 names.join(", ")
             ))

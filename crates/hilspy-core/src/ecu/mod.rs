@@ -23,7 +23,7 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 
-pub use build::{build_fmu, parse_chart, set_fallback_compiler};
+pub use build::{build_fmu, compiler, parse_chart, set_fallback_compiler};
 pub(crate) use engine::Ecus;
 pub use hilspy_chart::{CHART_ENTRY, CHART_SUFFIX};
 pub use network::{describe_network, parse_bus};

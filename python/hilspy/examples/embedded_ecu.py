@@ -13,9 +13,7 @@ and inputs, and reports where the code sends something else.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -23,6 +21,7 @@ import tempfile
 from pathlib import Path
 
 import hilspy
+from hilspy._hilspy import _compiler
 
 ECUS = Path(__file__).parent / "ecus"
 HEADER = Path(hilspy.__file__).parent / "include"  # hilspy_sil.h
@@ -52,17 +51,6 @@ BUGS = [
 ]
 
 
-def compiler() -> list[str]:
-    """$CC, the C compiler installed, or the one of hilspy[ecu]."""
-    if cc := os.environ.get("CC"):
-        return shlex.split(cc)
-    if found := next(filter(None, map(shutil.which, ("cc", "gcc", "clang"))), None):
-        return [found]
-    if importlib.util.find_spec("ziglang"):
-        return [sys.executable, "-m", "ziglang", "cc"]
-    sys.exit('a C compiler is needed: pip install "hilspy[ecu]" brings one')
-
-
 def copy(directory: Path) -> Path:
     """The files of the example, to build and change."""
     shutil.copytree(ECUS, directory, ignore=shutil.ignore_patterns("build"))
@@ -75,7 +63,7 @@ def build(ecus: Path, bug: int = 0) -> None:
     (firmware / "build").mkdir(exist_ok=True)
     sources = [str(firmware / name) for name in ("main.c", "brake.c", "hal_sil.c")]
     command = [
-        *compiler(),
+        *_compiler(),
         *("-std=c99", "-Wall", "-Wextra", "-g", f"-DBRAKE_BUG={bug}", "-I", str(HEADER)),
         *(*sources, "-o", str(firmware / "build" / "brake")),
     ]
