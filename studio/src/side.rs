@@ -570,7 +570,7 @@ fn EcuFields(name: String) -> impl IntoView {
     };
     view! {
         <h3>"ECU "{name.get_value()}</h3>
-        <p class="path">{get(|e| e.model.clone())}</p>
+        <p class="path">{get(|e| if e.command.is_empty() { e.model.clone() } else { e.command.join(" ") })}</p>
         {move || store.model().and_then(|m| store.unreadable.with(|u| u.get(&m).cloned()))
             .map(|e| view! { <em class="error">{e}</em> })}
         <Choice label="network node" get=get(|e| e.node.clone().unwrap_or_default()) options=nodes

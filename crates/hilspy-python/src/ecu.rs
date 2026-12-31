@@ -1,6 +1,8 @@
-//! What `hilspy.studio` needs beyond the public API: building the FMU of a
-//! chart and reading a network description. Texts are JSON.
+//! What `hilspy.studio` and `hilspy.examples` need beyond the public API:
+//! building the FMU of a chart, the C compiler for it, and reading a network
+//! description. Texts are JSON.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use hilspy_core::ecu;
@@ -40,4 +42,12 @@ pub(crate) fn describe_network(py: Python<'_>, bus: &str, directory: PathBuf) ->
     let directory: &Path = &directory;
     py.detach(|| ecu::describe_network(&ecu::parse_bus(bus)?, directory))
         .py()
+}
+
+/// The C compiler that charts are built with, as a command.
+#[pyfunction(name = "_compiler")]
+pub(crate) fn compiler(py: Python<'_>) -> PyResult<Vec<OsString>> {
+    let (program, args) = py.detach(ecu::compiler).py()?;
+    let args = args.into_iter().map(OsString::from);
+    Ok(std::iter::once(program.into()).chain(args).collect())
 }

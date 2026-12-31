@@ -1,0 +1,33 @@
+{
+  "description": "The brake is embedded C code (firmware/), checked against its state chart.",
+  "buses": {
+    "can0": {
+      "url": "mem://sil",
+      "codec": "dbc:network.dbc"
+    }
+  },
+  "ecus": {
+    "VCU": {
+      "model": "vcu.chart.json",
+      "node": "VCU"
+    },
+    "ADAS": {
+      "model": "adas.chart.json",
+      "node": "ADAS"
+    },
+    "BRAKE": {
+      "command": ["firmware/build/brake"],
+      "node": "BRAKE",
+      "start": {
+        "broken": false
+      }
+    }
+  },
+  "compare": {
+    "BRAKE": {
+      "reference": {
+        "model": "brake.chart.json"
+      }
+    }
+  }
+}

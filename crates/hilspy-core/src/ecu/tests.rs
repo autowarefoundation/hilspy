@@ -500,3 +500,54 @@ fn a_compiler_is_brought_only_where_none_is_installed() {
     let chosen = ("ccache".into(), vec!["gcc".to_owned()]);
     assert_eq!(find("ccache gcc", dir.path()).unwrap(), chosen);
 }
+
+#[test]
+fn frames_of_embedded_code() {
+    use super::process::{frame_text, parse_frame};
+    use crate::message::{FlexRayChannel, LinChecksum, Packet};
+    let mut fd = Packet::can(0x1234_5678, vec![0, 0xAB, 0xFF]);
+    let h = fd.can.as_mut().unwrap();
+    (h.fd, h.brs) = (true, true);
+    for (bus, packet, text) in [
+        (0, Packet::can(0x100, vec![1, 0x20]), "0 can 100 - 0120"),
+        (1, Packet::can(0x7FF, vec![]), "1 can 7ff - "),
+        (2, fd, "2 can 12345678 -xfb 00abff"),
+        (
+            0,
+            Packet::lin(0x21, LinChecksum::Enhanced, vec![1]),
+            "0 lin 21 - 01",
+        ),
+        (
+            0,
+            Packet::lin(0x3C, LinChecksum::Classic, vec![1]),
+            "0 lin 3c -c 01",
+        ),
+        (
+            0,
+            Packet::flexray(5, 63, FlexRayChannel::AB, vec![1, 2]),
+            "0 flexray 5 63 3 0102",
+        ),
+        (3, Packet::bytes(vec![0xFE]), "3 bytes fe"),
+        (3, Packet::bytes(vec![]), "3 bytes "),
+    ] {
+        assert_eq!(frame_text(bus, &packet), text);
+        assert_eq!(parse_frame(text), Some((bus, packet)));
+    }
+    let mut bad = Packet::lin(1, LinChecksum::Enhanced, vec![1]);
+    bad.lin.as_mut().unwrap().checksum ^= 1;
+    assert_eq!(frame_text(0, &bad), "0 lin 1 -b 01");
+    for bad in [
+        "",
+        "0",
+        "0 can zz - 00",
+        "0 can 100 - 0",
+        "0 can 100 - 0g",
+        "x can 100 - 00",
+        "0 lin 100 - 00",
+        "0 flexray 1 0 0 00",
+        "0 flexray 1 0 4 00",
+        "0 most 00",
+    ] {
+        assert_eq!(parse_frame(bad), None, "{bad}");
+    }
+}

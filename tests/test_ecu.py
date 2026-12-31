@@ -16,9 +16,9 @@ import pytest
 
 import hilspy
 from hilspy import Message
-from hilspy._hilspy import _build_fmu, _describe_network
+from hilspy._hilspy import _build_fmu, _compiler, _describe_network
 
-ECUS = Path(__file__).parent.parent / "examples" / "ecus"
+ECUS = Path(hilspy.__file__).parent / "examples" / "ecus"
 
 CC = next(filter(None, map(shutil.which, ("cc", "gcc", "clang"))), None)
 ZIG = importlib.util.find_spec("ziglang")
@@ -68,6 +68,11 @@ def build_without_compiler(chart: Path, *path: Path) -> subprocess.CompletedProc
     env["PYTHONPATH"] = os.pathsep.join([*map(str, path), *filter(None, sys.path)])
     command = [sys.executable, "-c", code, str(chart)]
     return subprocess.run(command, env=env, capture_output=True, text=True, timeout=300)
+
+
+def test_the_compiler_is_a_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CC", "ccache gcc -g")
+    assert _compiler() == ["ccache", "gcc", "-g"]
 
 
 @pytest.mark.skipif(CC is None or os.name == "nt", reason="needs a C compiler to stand in")
@@ -121,7 +126,7 @@ def test_transitions_are_logged_through_fmi(lamp: Path) -> None:
 @needs_compiler
 def test_ecus_talk_over_a_bus() -> None:
     clock = hilspy.Clock()
-    url = "mem://ecus"  # of examples/ecus/system.json
+    url = "mem://ecus"  # of system.json
     with (
         hilspy.open(url, f"dbc:{ECUS / 'network.dbc'}", clock=clock) as can,
         hilspy.open(f"ecu://{ECUS / 'system.json'}", "json", clock=clock) as ecus,

@@ -58,6 +58,8 @@ class Project:
         charts: dict[str, Any] = {}
         errors: dict[str, str] = {}
         for ecu in system.get("ecus", {}).values():
+            if ecu.get("command"):  # embedded code: nothing to show or edit
+                continue
             model = str(ecu.get("model", ""))
             try:
                 if model.endswith(".fmu"):

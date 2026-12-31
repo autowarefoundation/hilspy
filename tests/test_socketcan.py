@@ -9,13 +9,16 @@ They run when ``HILSPY_TEST_VCAN`` names one, e.g.::
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
 
 import hilspy
 from hilspy import Message
+from hilspy.examples import embedded_ecu
 
 VCAN = os.environ.get("HILSPY_TEST_VCAN")
 pytestmark = pytest.mark.skipif(not VCAN, reason="HILSPY_TEST_VCAN is not set")
@@ -70,3 +73,21 @@ def test_periodic() -> None:
             while (m := rx.recv(timeout=0.3)) is not None:
                 frames.append(m)
             assert len(frames) == task.sent_count >= 1
+
+
+@pytest.mark.skipif(shutil.which("cc") is None, reason="needs a C compiler")
+def test_embedded_code_on_vcan(tmp_path: Path) -> None:
+    """The frames of ecu://'s embedded code are on the kernel's bus."""
+    ecus = embedded_ecu.copy(tmp_path / "ecus")
+    embedded_ecu.build(ecus)
+    path = ecus / "sil.json"
+    system = json.loads(path.read_text())
+    system["buses"]["can0"]["url"] = f"can://{VCAN}"
+    path.write_text(json.dumps(system))
+    with hilspy.open(f"can://{VCAN}", f"dbc:{ecus / 'network.dbc'}") as can:
+        drain(can)
+        assert embedded_ecu.run(ecus) == ([], 1200)
+        seen = []
+        while (m := can.recv(timeout=0.01)) is not None:
+            seen.append(m.name)
+    assert "BrakeState" in seen

@@ -32,12 +32,21 @@ pub struct Bus {
     pub options: Map<String, Value>,
 }
 
-/// A virtual ECU: an FMU, or the chart to build one from.
+/// A virtual ECU: an FMU, the chart to build one from, or embedded code.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ecu {
     /// `*.fmu` or `*.chart.json`, relative to the system file.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// Instead of a model: the program, and its arguments, that is the ECU's
+    /// embedded code built for this computer (`hilspy_sil.h`). A program
+    /// with a `/` is relative to the system file; it runs in its directory.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    /// Seconds on the wall clock the program may take for one step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<f64>,
     /// Seconds between its steps; by default what the FMU suggests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<f64>,
@@ -70,6 +79,32 @@ impl Ecu {
         if let Some(s) = self.step {
             check_period("the step", s)?;
         }
+        if self.command.is_empty() {
+            if self.timeout.is_some() {
+                return Err("timeout: only a command has one".into());
+            }
+        } else {
+            if !self.model.is_empty() {
+                return Err("it has a model or a command, not both".into());
+            }
+            if !self.signals.is_empty() || !self.cycle.is_empty() || !self.log.is_default() {
+                return Err("signals, cycle and log are of a model, not of a command".into());
+            }
+            if let Some(s) = self.timeout {
+                check_period("the timeout", s)?;
+            }
+            for (input, value) in &self.start {
+                // It goes into a line of text, and into a buffer in C.
+                if input.is_empty() || input.len() > 255 || input.contains(char::is_whitespace) {
+                    return Err(format!(
+                        "start: {input:?} is not a name of up to 255 bytes without spaces"
+                    ));
+                }
+                if !value.is_number() && !value.is_boolean() {
+                    return Err(format!("start: {input:?} is not a number or a boolean"));
+                }
+            }
+        }
         for (message, s) in &self.cycle {
             check_period(&format!("cycle: that of {message}"), *s)?;
         }
@@ -96,6 +131,52 @@ impl Default for Logging {
 impl Logging {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// What the name of the ECU a comparison adds ends with.
+pub const REFERENCE_SUFFIX: &str = ".reference";
+
+/// A check that an ECU does what a reference does: the reference gets the
+/// same frames and inputs, and what it would send is compared with what the
+/// ECU sends.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Compare {
+    /// The model that is right by definition; `node` and `buses` are the
+    /// ECU's.
+    pub reference: Ecu,
+    /// How far a signal (`Message.Signal`) may be from the reference's.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tolerance: BTreeMap<String, f64>,
+    /// Seconds a frame may come before or after the reference's.
+    pub time_tolerance: f64,
+    /// Messages (`Message`) and signals (`Message.Signal`) not compared.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+}
+
+impl Compare {
+    fn check(&self) -> Result<(), String> {
+        let r = &self.reference;
+        if r.model.is_empty() {
+            return Err("the reference needs a model".into());
+        }
+        if r.node.is_some() || !r.buses.is_empty() {
+            return Err("node and buses of the reference are the ECU's".into());
+        }
+        r.check()?;
+        for (signal, t) in &self.tolerance {
+            if !signal.contains('.') || !(0.0..f64::INFINITY).contains(t) {
+                return Err(format!(
+                    "tolerance: {signal:?}: {t} is not Message.Signal and a number from 0"
+                ));
+            }
+        }
+        if !(0.0..=3600.0).contains(&self.time_tolerance) {
+            return Err("time_tolerance is between 0 and 3600 seconds".into());
+        }
+        Ok(())
     }
 }
 
@@ -133,6 +214,9 @@ pub struct System {
     pub description: String,
     pub buses: BTreeMap<String, Bus>,
     pub ecus: BTreeMap<String, Ecu>,
+    /// The ECUs checked against a reference.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub compare: BTreeMap<String, Compare>,
 }
 
 impl System {
@@ -144,6 +228,18 @@ impl System {
                 return Err(format!("ECU {name}: unknown bus {b:?}"));
             }
             ecu.check().map_err(|e| format!("ECU {name}: {e}"))?;
+        }
+        for (name, compare) in &system.compare {
+            if !system.ecus.contains_key(name) {
+                return Err(format!("compare: unknown ECU {name:?}"));
+            }
+            let reference = format!("{name}{REFERENCE_SUFFIX}");
+            if system.ecus.contains_key(&reference) {
+                return Err(format!("compare: {reference:?} names the reference"));
+            }
+            compare
+                .check()
+                .map_err(|e| format!("compare: {name}: {e}"))?;
         }
         Ok(system)
     }

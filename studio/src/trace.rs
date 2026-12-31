@@ -177,6 +177,25 @@ impl Trace {
                 status: "Error".into(),
                 message: text(&mut f, "message"),
             }),
+            "ecu.mismatch" => {
+                let (kind, name) = (text(&mut f, "kind"), text(&mut f, "message"));
+                let message = match text(&mut f, "signal") {
+                    s if s.is_empty() => format!("{name}: {kind}"),
+                    s => {
+                        let value = |field| show(&s, f.get(field).unwrap_or(&Value::Null));
+                        let (actual, expected) = (value("actual"), value("expected"));
+                        format!("{name}.{s} is {actual}, not {expected}")
+                    }
+                };
+                self.entry(Entry {
+                    t,
+                    ecu,
+                    category: "mismatch".into(),
+                    status: "Error".into(),
+                    message,
+                });
+            }
+            "ecu.compare" => {}
             "ecu.overrun" => {
                 let late = f.get("late").and_then(Value::as_f64).unwrap_or_default();
                 self.entry(Entry {
@@ -399,6 +418,30 @@ mod tests {
             t.spans("A", "state", 0.5, 3.0),
             [("Off".into(), 0.5, 1.0), ("On".into(), 1.0, 3.0)]
         );
+    }
+
+    #[test]
+    fn says_what_is_not_as_the_reference() {
+        let mut t = Trace::default();
+        for (name, f) in [
+            (
+                "ecu.mismatch",
+                json!({"t": 1, "ecu": "A", "kind": "value", "message": "M",
+                "signal": "S", "expected": 2, "actual": 3}),
+            ),
+            (
+                "ecu.mismatch",
+                json!({"t": 2, "ecu": "A", "kind": "missing", "message": "M"}),
+            ),
+            (
+                "ecu.compare",
+                json!({"t": 3, "ecu": "A", "frames": 9, "mismatches": 2}),
+            ),
+        ] {
+            assert!(t.add(json!({"name": name, "fields": f})));
+        }
+        let said: Vec<_> = t.log.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(said, ["M.S is 3, not 2", "M: missing"]);
     }
 
     #[test]

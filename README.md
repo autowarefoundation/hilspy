@@ -26,7 +26,7 @@ with hilspy.open("can://vcan0", "dbc:vehicle.dbc") as ecu:
 | `file://drive.blf`, `drive.asc`, `drive.log?format=candump` | CAN logs (Vector BLF/ASC, candump) with identifiers and times; `?realtime` replays them as recorded, `?write` records |
 | `serial:///dev/ttyUSB0` | serial port (`?baud=115200`, `data_bits`, `parity`, `stop_bits`, `flow`); `serial://COM3` on Windows |
 | `v4l2:///dev/video10` | camera frames into a V4L2 device (v4l2loopback) (`?width=`, `height`, `format`, `fps`, `output`); Linux, see [Cameras](#cameras-v4l2loopback) |
-| `ecu://system.json` | [virtual ECUs](#virtual-ecus): FMUs (FMI 2.0 / 3.0), or state charts built into FMUs, running on simulated or real buses (codec `json`; `?trace=false`) |
+| `ecu://system.json` | [virtual ECUs](#virtual-ecus): FMUs (FMI 2.0 / 3.0), or state charts built into FMUs, or [embedded code](#finding-bugs-in-embedded-code), running on simulated or real buses (codec `json`; `?trace=false`) |
 
 | Codec | |
 | --- | --- |
@@ -388,8 +388,9 @@ one of another tool (FMI 2.0 or 3.0 co-simulation), or one built from a
 **state chart** (`*.chart.json`) drawn in the bundled editor.
 
 ```sh
-python -m hilspy.studio examples/ecus/system.json   # edit, run and watch, in the browser
-uv run python examples/virtual_ecus.py              # the same three ECUs from a script
+python -m hilspy.examples.virtual_ecus              # three ECUs, from a script
+python -m hilspy.examples.embedded_ecu --copy ecus  # their files, to change them
+python -m hilspy.studio ecus/system.json            # edit, run and watch, in the browser
 ```
 
 ```json
@@ -443,6 +444,117 @@ download) and there is nothing to set up. Running an FMU of another tool needs
 no compiler. An FMU is native code that runs with your
 rights: open only system files and FMUs you trust. The studio serves this
 computer only. Bus simulation inside FMUs (FMI-LS-BUS) is not supported.
+
+### Finding bugs in embedded code
+
+The code of a real ECU can take the place of a virtual one: built for this
+computer (software in the loop), it runs in the same simulation, and a state
+chart or FMU of the same ECU runs beside it as the **reference**. hilspy gives
+both the same frames and inputs and reports every frame in which the code does
+something else. So bugs in embedded code are found before there is hardware,
+at the time and in the signal where they first show.
+
+A small brake ECU in C to try it with is in the package. Five bugs of a kind
+seen in such code can be built into it (Linux and macOS; the extra `ecu`
+brings the C compiler along, so nothing else is needed):
+
+```console
+$ pip install "hilspy[ecu]"
+$ python -m hilspy.examples.embedded_ecu
+bug 0 (none: the right code): 0 differences, 1200 frames compared
+bug 1 (the request's timeout is ten times too long): 2 differences, 1200 frames compared
+    t=18.53 BrakeState.Pressure is 100, not 94
+bug 2 (the high byte of the speed is lost): 3 differences, 1200 frames compared
+    t=8.33 BrakeState.Status is 2, not 1
+bug 3 (the fault timer starts only once): 1 differences, 1200 frames compared
+    t=22.21 BrakeState.Status is 0, not 3
+bug 4 (the pressure wraps around below zero): 3 differences, 1200 frames compared
+    t=9.39 BrakeState.Pressure is 123, not 0
+bug 5 (the status is one bit off in the frame): 5 differences, 1200 frames compared
+    t=8.05 BrakeState.Status is 2, not 1
+```
+
+`--bug 3` shows every difference of one of them, and `--copy DIR` puts the
+files into a new directory as a start for your own: the C code
+(`DIR/firmware`), the charts and the system file `DIR/sil.json`.
+
+In the system file such an ECU has a `command` instead of a `model`, and
+`compare` names its reference:
+
+```json
+{
+  "buses": {"can0": {"url": "mem://sil", "codec": "dbc:network.dbc"}},
+  "ecus": {
+    "VCU": {"model": "vcu.chart.json", "node": "VCU"},
+    "BRAKE": {"command": ["firmware/build/brake"], "node": "BRAKE", "start": {"broken": false}}
+  },
+  "compare": {
+    "BRAKE": {
+      "reference": {"model": "brake.chart.json"},
+      "tolerance": {"BrakeState.Pressure": 0.5},
+      "time_tolerance": 0.01,
+      "ignore": ["BrakeState.Counter"]
+    }
+  }
+}
+```
+
+**Your own code.** Replace the functions that touch the board, and leave the
+rest as it is on the target. `hilspy_sil.h`, one C header without
+dependencies, is in the package (`python -c "import hilspy, pathlib;
+print(pathlib.Path(hilspy.__file__).parent / 'include')"`);
+`firmware/hal_sil.c` of the example shows its use:
+
+| Board function | Calls |
+| --- | --- |
+| wait for the next tick, start the periodic tasks | `hils_tick()`: ends the step, waits for the next; 0 at the end |
+| the time | `hils_now_ns()` |
+| CAN, LIN, FlexRay | `hils_can_receive()`, `hils_can_send()`; `hils_lin_...`; `hils_flexray_...` |
+| UDP, TCP, serial | `hils_receive()`, `hils_send()`: bytes |
+| digital and analog inputs | `hils_input("broken", 0)`: a `start` value, changed with `ecus.send("BRAKE", {"broken": True})` |
+| a debug output | `hils_log()`: an `ecu.log` message |
+
+hilspy starts the program and holds its time, so a run is repeatable and not
+tied to real time; `step` is the length of a tick (10 ms by default). Frames
+pass between the two over a local socket, and hilspy puts them on the
+buses of the system file, each with any URL and codec of this library: CAN on
+`mem://` or `can://vcan0`, LIN and FlexRay on `mem://`, SOME/IP on `udp://`, a
+GNSS receiver on `serial://`, .... `mem://` is for simulated ECUs only; on the
+others real programs and devices can take part (whose frames then come when
+they come: such a run is not repeatable). An ECU with several `buses` numbers
+them in that order from 0.
+
+**Results.** `ecu.mismatch` has the `kind` (`value`, or a frame `missing` or
+`extra`), the `message` and, of a value, the `signal`, `expected` and
+`actual`. A difference is reported when it begins, not for every frame.
+`ecu.compare` counts the `frames` compared and the `mismatches` among them,
+once per simulated second. A test passes if there is no `ecu.mismatch` and no
+`ecu.error` (a crash or an endless loop ends up there), and `frames` is not 0.
+
+* Without tolerances, values and times must be equal. `time_tolerance` (s)
+  is for tasks that run in another order or phase than the reference; keep it
+  below the cycle time of the messages. An error in time smaller than it is
+  not found.
+* Build with `-fsanitize=address,undefined` to find memory errors in the same
+  run, and with `--coverage` (gcov) to see which code the scenario ran. Give
+  these to the build of your program, not in `$CC` when the simulation runs:
+  the charts are built with it, too.
+* **No difference means no difference in what the scenario did.** Taking every
+  transition of the chart is needed, but not enough: also go to both sides of
+  every `if` and to the limits (just below, at and just above a threshold or
+  timeout), and look at the coverage of the code for what the chart does not
+  know. Built-in bugs such as those above show whether a scenario would
+  notice.
+* The reference is taken to be right. The replaced board functions,
+  interrupts, preemption, run times and the target's compiler are not tested:
+  that is for hardware in the loop.
+* Code that waits for the time to pass (`while (now() < t);`) must call
+  `hils_tick()` in the loop, as time only moves there.
+* Any ECU can be compared, also a model with another one. Messages are
+  compared on every bus whose codec names them (`dbc:`, `fibex:`, `someip:`,
+  ...). What belongs to the sender, such as the `session_id` of SOME/IP, goes
+  into `ignore` if the code counts it in another way.
+* Embedded code runs on Linux and macOS only.
 
 ### Link outages
 
@@ -810,6 +922,7 @@ Run them on `localhost` with `ansible_python_interpreter: /usr/bin/python3`
 ```sh
 uv run python examples/virtual_ecu.py                              # cyclic DBC message, in-process
 uv run python examples/virtual_ecu.py --url can://vcan0
+uv run python -m hilspy.examples.embedded_ecu                      # find bugs in embedded C code
 uv run python examples/gnss_simulator.py "tcp://127.0.0.1:28784?listen"
 uv run python examples/gnss_simulator.py "file://sim.sbf?write" --seconds 5
 uv run python examples/sbf_dump.py file://sim.sbf
