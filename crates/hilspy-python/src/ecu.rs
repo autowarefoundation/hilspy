@@ -1,4 +1,4 @@
-//! What `hilspy.studio` and `hilspy.examples` need beyond the public API:
+//! What `hilspy.studio`, `hilspy.fuzz` and `hilspy.examples` need beyond the public API:
 //! checking and building the FMU of a chart, the C compiler for it, and reading a network
 //! description. Texts are JSON.
 
@@ -40,6 +40,23 @@ pub(crate) fn build_fmu(py: Python<'_>, chart: &str, path: PathBuf) -> PyResult<
 pub(crate) fn check_chart(py: Python<'_>, chart: &str) -> PyResult<String> {
     py.detach(|| ecu::check_chart(&ecu::parse_chart(chart)?))
         .py()
+}
+
+/// Look for inputs that make each transition of the state chart `chart`
+/// happen; `search` and the report are JSON (`hilspy_core::ecu::explore`).
+/// The chart runs in this process; the inputs it has are in the file `current`.
+#[pyfunction(name = "_explore_chart")]
+pub(crate) fn explore_chart(
+    py: Python<'_>,
+    chart: &str,
+    search: &str,
+    current: PathBuf,
+) -> PyResult<String> {
+    py.detach(|| {
+        let search = ecu::Search::parse(search)?;
+        ecu::explore(&ecu::parse_chart(chart)?, &search, &current)
+    })
+    .py()
 }
 
 /// The nodes, messages and signals of a bus of a system file (its JSON

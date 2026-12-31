@@ -353,6 +353,19 @@ of its own.
   reads it back); `3` is the place in the chart, so a viewer can point at it.
   `log` of an ECU selects the categories; `fmi-rs` has no
   `fmi2SetDebugLogging`, so those of an FMI 2.0 FMU are filtered here.
+* **Fuzzing** (`explore.rs`, `python -m hilspy.fuzz`): LibAFL looks for inputs
+  that make each transition happen; the corpus, the scheduling, the feedback
+  and most mutations are its own. Ours are the meaning of its bytes (changes
+  of an input and the time until the next; often a number written in the
+  chart's code, as limits are), one mutation that puts whole changes in, and
+  what counts as new: transitions, pairs of them, active states, the size of
+  the variables, and the branches of the C code. For these the FMU is
+  compiled with `-fsanitize-coverage=trace-pc` and without optimization
+  (`build_covered`), so that `a && b` has a branch for `a`; a compiler that
+  cannot do it gives the rest. The FMU runs in the process, tens of thousands
+  of times in some seconds, so the program does it in a process of its own
+  and writes the inputs of each run to a file first: they are there after a
+  crash. LibAFL 0.16 needs a newer Rust than `rust-version`.
 * **Studio**: the page is Rust (Leptos) compiled to WebAssembly in `studio/`,
   a workspace of its own so that its dependencies stay out of the library's.
   It uses `hilspy-chart` itself: what it accepts is what builds. The server

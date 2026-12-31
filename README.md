@@ -473,6 +473,44 @@ rights, and so is the C in a chart: open only system files, charts and FMUs
 you trust. The studio serves this
 computer only. Bus simulation inside FMUs (FMI-LS-BUS) is not supported.
 
+### Finding inputs for every transition
+
+Can each transition of a chart happen at all, and how? A fuzzer looks for the
+inputs:
+
+```sh
+python -m hilspy.fuzz ecus/vcu.chart.json
+python -m hilspy.fuzz ecus/vcu.chart.json --seconds 60 --range VehicleState.Speed=0:250 --output found.json
+```
+
+```text
+ecus/vcu.chart.json: 6 of 6 transitions found, 661 runs
+  4: Drive -> Standby [!DriveRequest.Enable]
+    taken at 0.03 s
+      at 0 s: ignition = true
+      at 0.01 s: DriveRequest.Enable = true
+      at 0.02 s: DriveRequest.Enable = false
+```
+
+[LibAFL](https://github.com/AFLplusplus/LibAFL) changes the inputs and their
+times, and goes on from what reached a new state or a new place in the
+chart's C code, so it also gets through conditions that depend on each other
+(`key == 77 && brake < 0.5` in a state reached by `held(brake >= 10.0, 1.0)`).
+What it finds is shortened before it is shown. The exit status is 0 if every
+transition was found and 1 if not, for CI; the same `--seed` and `--runs`
+search the same way again, unless `--seconds` ends it first.
+
+* **Not found is not impossible**: it says whether the state was ever active;
+  search longer (`--seconds`, `--length` of a run) before you call it dead.
+* **It tests one chart alone**: every input is free, signals and `rx_age` of
+  a bus too, so it can find a way that the other ECUs never let happen. Keep
+  an input to what is possible with `--range`. Parameters keep their start
+  values.
+* C code that crashes (an integer divided by zero) or never returns is
+  reported with the inputs of that run.
+* It needs a C compiler, as any chart does. MSVC (`cl`) cannot tell where the
+  code has been, so the search is weaker with it than with GCC, Clang or Zig.
+
 ### Finding bugs in embedded code
 
 The code of a real ECU can take the place of a virtual one: built for this
@@ -950,6 +988,7 @@ Run them on `localhost` with `ansible_python_interpreter: /usr/bin/python3`
 ```sh
 uv run python examples/virtual_ecu.py                              # cyclic DBC message, in-process
 uv run python examples/virtual_ecu.py --url can://vcan0
+uv run python -m hilspy.fuzz python/hilspy/examples/ecus/vcu.chart.json   # inputs for every transition
 uv run python -m hilspy.examples.embedded_ecu                      # find bugs in embedded C code
 uv run python examples/gnss_simulator.py "tcp://127.0.0.1:28784?listen"
 uv run python examples/gnss_simulator.py "file://sim.sbf?write" --seconds 5

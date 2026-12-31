@@ -19,6 +19,16 @@ pub fn parse_chart(text: &str) -> Result<Chart> {
 /// Build the FMI 3.0 co-simulation FMU of `chart` into the file `fmu`. It
 /// holds the C sources too, so that it can be built for other platforms.
 pub fn build_fmu(chart: &Chart, fmu: &Path) -> Result<()> {
+    build(chart, fmu, Output::Library)
+}
+
+/// The same, with the map of where its code has been ([`COVER`]) if the
+/// compiler can make one.
+pub(super) fn build_covered(chart: &Chart, fmu: &Path) -> Result<()> {
+    build(chart, fmu, Output::Covered).or_else(|_| build(chart, fmu, Output::Library))
+}
+
+fn build(chart: &Chart, fmu: &Path, output: Output) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("fmu");
     write_sources(chart, &root).map_err(|problems| wrong(chart, &problems))??;
@@ -28,7 +38,7 @@ pub fn build_fmu(chart: &Chart, fmu: &Path) -> Result<()> {
     // Objects go here, not into the FMU.
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work)?;
-    let problems = compile(&root, &work.join(&library), true, &work)?;
+    let problems = compile(&root, &work.join(&library), output, &work)?;
     if !problems.is_empty() {
         return Err(wrong(chart, &problems));
     }
@@ -69,7 +79,12 @@ pub(super) fn check(chart: &Chart) -> Result<Vec<Problem>> {
         Err(problems) => return Ok(problems),
         Ok(written) => written?,
     }
-    compile(dir.path(), &dir.path().join("chart.o"), false, dir.path())
+    compile(
+        dir.path(),
+        &dir.path().join("chart.o"),
+        Output::Object,
+        dir.path(),
+    )
 }
 
 fn wrong(chart: &Chart, problems: &[Problem]) -> Error {
@@ -144,9 +159,20 @@ pub(super) fn find_compiler(
         })
 }
 
-/// Compile the sources of the FMU in `root` into `output`, a shared library
-/// or an object file; or what is wrong with the code of the chart.
-fn compile(root: &Path, output: &Path, link: bool, work: &Path) -> Result<Vec<Problem>> {
+/// The places in the map `h_cover` of a library that has one.
+pub(super) const COVER: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Object,
+    Library,
+    Covered,
+}
+
+/// Compile the sources of the FMU in `root` into the file `output`; or what
+/// is wrong with the code of the chart.
+fn compile(root: &Path, output: &Path, kind: Output, work: &Path) -> Result<Vec<Problem>> {
+    let link = kind != Output::Object;
     let source = root.join("sources").join("chart.c");
     let (program, args) = compiler()?;
     let mut command = Command::new(&program);
@@ -154,14 +180,24 @@ fn compile(root: &Path, output: &Path, link: bool, work: &Path) -> Result<Vec<Pr
     let msvc = program
         .file_stem()
         .is_some_and(|n| n.eq_ignore_ascii_case("cl"));
+    if msvc && kind == Output::Covered {
+        return Err(Error::Config("cl cannot note where code has been".into()));
+    }
     if msvc {
         command.args(["/nologo", "/O2", "/W3", "/utf-8"]);
         command.args([if link { "/LD" } else { "/c" }]).arg(source);
-        let kind = if link { "/Fe:" } else { "/Fo:" };
-        command.arg(format!("{kind}{}", output.display()));
+        let option = if link { "/Fe:" } else { "/Fo:" };
+        command.arg(format!("{option}{}", output.display()));
     } else {
         // -fwrapv: an overflowing counter wraps instead of being undefined.
-        command.args(["-std=c99", "-O2", "-fwrapv", "-ffp-contract=off"]);
+        command.args(["-std=c99", "-fwrapv", "-ffp-contract=off"]);
+        if kind == Output::Covered {
+            // Optimized, `a && b` can have no branch.
+            command.args(["-O0", "-fsanitize-coverage=trace-pc"]);
+            command.arg(format!("-DH_COVER={COVER}"));
+        } else {
+            command.arg("-O2");
+        }
         // Of the warnings, only those about the chart's own code count.
         command.args(["-Wall", "-Wfloat-conversion"]);
         command.arg(if link { "-shared" } else { "-c" });

@@ -17,6 +17,7 @@ serialport.workspace = true
 nmea.workspace = true
 ublox.workspace = true
 rtcm-rs.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 autosar-e2e.workspace = true
 crc.workspace = true
@@ -25,6 +26,9 @@ thiserror.workspace = true
 fmi-rs.workspace = true
 hilspy-chart.workspace = true
 tempfile.workspace = true
+libafl.workspace = true
+libafl_bolts.workspace = true
+libloading.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }

@@ -39,6 +39,12 @@ protox = "0.10"
 fmi-rs = "0.4"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
+# The fuzzer that looks for the inputs of a chart's transitions. 0.16 needs a
+# newer Rust than `rust-version`.
+libafl = { version = "0.15.4", default-features = false, features = ["std", "derive", "serdeany_autoreg"] }
+libafl_bolts = { version = "0.15.4", default-features = false, features = ["std", "derive", "serdeany_autoreg"] }
+# As fmi-rs: the coverage of an FMU that the fuzzer reads.
+libloading = "0.9"
 # v4l2:// (Linux): JPEG and PNG frames.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # Metrics (telemetry). The SDK and the OTLP/HTTP exporter (blocking reqwest,

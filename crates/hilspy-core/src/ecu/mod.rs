@@ -6,11 +6,13 @@
 //! outputs named `Message.Signal` are signals of its buses; see
 //! [`engine`] for how a step runs, and `docs/design.md`. Or it is embedded
 //! code built for this computer ([`process`]). What an ECU sends can be
-//! compared with what a reference would send ([`compare`]).
+//! compared with what a reference would send ([`compare`]). A fuzzer looks
+//! for inputs that make a chart's transitions happen ([`explore`](mod@explore)).
 
 mod build;
 mod compare;
 mod engine;
+mod explore;
 mod fmu;
 mod model;
 mod network;
@@ -25,6 +27,7 @@ use crate::error::{Error, Result};
 
 pub use build::{build_fmu, check_chart, compiler, parse_chart, set_fallback_compiler};
 pub(crate) use engine::Ecus;
+pub use explore::{explore, Search};
 pub use hilspy_chart::{CHART_ENTRY, CHART_SUFFIX};
 pub use network::{describe_network, parse_bus};
 
