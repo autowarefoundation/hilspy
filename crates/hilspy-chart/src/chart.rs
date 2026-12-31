@@ -11,6 +11,7 @@
 //! runs its action and enters the target (`entry` actions, outermost first)
 //! with the initial children.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -197,6 +198,8 @@ pub(crate) struct Checked {
     pub top: Children,
     pub transitions: Vec<CheckedTransition>,
     pub starts: Vec<Start>,
+    /// The C conditions of `held()` and `rising()`, each after those in it.
+    pub watched: Vec<String>,
 }
 
 pub(crate) struct Children {
@@ -246,6 +249,7 @@ struct Names<'a> {
     variables: HashMap<&'a str, usize>,
     states: HashMap<&'a str, usize>,
     chart: &'a Chart,
+    watched: RefCell<Vec<String>>,
 }
 
 /// `s` and what contains it, innermost first.
@@ -276,8 +280,18 @@ impl expr::Scope for View<'_> {
         Some(format!("m->active[{i}]"))
     }
 
-    fn elapsed(&self) -> String {
-        format!("(m->time - m->entered[{}])", self.state)
+    fn elapsed(&self) -> Option<String> {
+        Some(format!("(m->time - m->entered[{}])", self.state))
+    }
+
+    fn watch(&self, condition: String) -> String {
+        let mut all = self.names.watched.borrow_mut();
+        let i = all.iter().position(|c| *c == condition);
+        let i = i.unwrap_or_else(|| {
+            all.push(condition);
+            all.len() - 1
+        });
+        format!("m->watch[{i}]")
     }
 }
 
@@ -453,6 +467,7 @@ impl Chart {
             variables,
             states,
             chart: self,
+            watched: RefCell::default(),
         };
         let mut checked = Vec::new();
         for ((i, s), children) in self.states.iter().enumerate().zip(inner) {
@@ -533,6 +548,7 @@ impl Chart {
                 top,
                 transitions,
                 starts,
+                watched: names.watched.into_inner(),
             })
         } else {
             Err(problems.0)

@@ -124,6 +124,30 @@ def test_transitions_are_logged_through_fmi(lamp: Path) -> None:
 
 
 @needs_compiler
+def test_the_driver_overrides_by_holding_the_brake(tmp_path: Path) -> None:
+    chart = {
+        "name": "Drive",
+        "step": 0.01,
+        "initial": "Auto",
+        "variables": [{"name": "brake", "causality": "input", "type": "Float64"}],
+        "states": [{"id": "Auto"}, {"id": "Override"}],
+        "transitions": [{"from": "Auto", "to": "Override", "guard": "held(brake >= 10.0, 1.0)"}],
+    }
+    (tmp_path / "drive.chart.json").write_text(json.dumps(chart))
+    system = {"ecus": {"DRIVE": {"model": "drive.chart.json"}}}
+    (tmp_path / "system.json").write_text(json.dumps(system))
+    clock = hilspy.Clock()
+    with hilspy.open(f"ecu://{tmp_path / 'system.json'}", "json", clock=clock) as ecus:
+        # Too short, too weak, then long enough.
+        for at, brake in ((1.0, 30.0), (1.5, 0.0), (2.0, 9.9), (4.0, 10.0)):
+            clock.advance_to(at)
+            ecus.send("DRIVE", {"brake": brake})
+        clock.advance_to(7)
+        log = [m for m in received(ecus) if m.name == "ecu.log"]
+    assert [m["t"] for m in log] == [pytest.approx(5.01)]
+
+
+@needs_compiler
 def test_ecus_talk_over_a_bus() -> None:
     clock = hilspy.Clock()
     url = "mem://ecus"  # of system.json

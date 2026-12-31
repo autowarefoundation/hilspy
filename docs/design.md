@@ -331,6 +331,10 @@ of its own.
   the channel's clock before its first use.
 * **Charts** (`hilspy-chart`): expressions are parsed by `syn` as Rust
   expressions of a small subset, typed, and translated to C.
+  `held()` and `rising()` need a memory: each distinct condition is recorded
+  once at the start of a run, not where it is used, since a guard is not
+  evaluated in every run (another state, `&&`). So they refuse `after()` and
+  `elapsed()`, the time of one state.
   `Chart::check()` lists every problem with the state, transition or variable
   and the field it is in. Order in one step, from the outermost
   active state inwards: the first transition of a state whose guard holds is

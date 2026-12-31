@@ -51,12 +51,41 @@ pub(crate) trait Scope {
     fn variable(&self, name: &str) -> Option<Variable>;
     /// The C condition that the state is active.
     fn active(&self, state: &str) -> Option<String>;
-    /// The C expression of the seconds since the state was entered.
-    fn elapsed(&self) -> String;
+    /// The C expression of the seconds since the state was entered; `None`
+    /// where no state is meant.
+    fn elapsed(&self) -> Option<String>;
+    /// The C expression of the record ([`crate::chart::Checked::watched`])
+    /// of a C condition, which every run of the chart takes.
+    fn watch(&self, condition: String) -> String;
+}
+
+/// Inside `held()` and `rising()`: whichever state is active.
+struct Anywhere<'a>(&'a dyn Scope);
+
+impl Scope for Anywhere<'_> {
+    fn variable(&self, name: &str) -> Option<Variable> {
+        self.0.variable(name)
+    }
+
+    fn active(&self, state: &str) -> Option<String> {
+        self.0.active(state)
+    }
+
+    fn elapsed(&self) -> Option<String> {
+        None
+    }
+
+    fn watch(&self, condition: String) -> String {
+        self.0.watch(condition)
+    }
 }
 
 type Result<T> = std::result::Result<T, String>;
 type Typed = (String, Ty);
+
+/// A tolerance for durations, far below a step: ticks are multiples of a step
+/// that need not be exact in binary.
+const EARLY: &str = "1e-9";
 
 /// Refuse what could exhaust the stack of the recursive parser.
 fn bounded(source: &str) -> Result<()> {
@@ -371,9 +400,28 @@ fn call(name: &str, args: &[&Expr], scope: &dyn Scope) -> Result<Typed> {
             .ok_or_else(|| format!("unknown state {state}"))?;
         return Ok((c, Ty::Bool));
     }
+    let elapsed = || {
+        scope.elapsed().ok_or_else(|| {
+            format!("{name}() is about one state; held() and rising() watch in all of them")
+        })
+    };
     if name == "elapsed" {
         count(0)?;
-        return Ok((scope.elapsed(), Ty::Float));
+        return Ok((elapsed()?, Ty::Float));
+    }
+    if name == "held" || name == "rising" {
+        count(if name == "held" { 2 } else { 1 })?;
+        let w = scope.watch(as_bool(expr(args[0], &Anywhere(scope))?)?);
+        let c = match args.get(1) {
+            None => format!("({w}.now && !{w}.before)"),
+            Some(seconds) => match expr(seconds, scope)? {
+                (s, ty) if ty.numeric() => {
+                    format!("({w}.now && m->time - {w}.since >= ({s}) - {EARLY})")
+                }
+                (_, ty) => return Err(format!("held() takes seconds, not {}", ty.name())),
+            },
+        };
+        return Ok((c, Ty::Bool));
     }
     if name == "time" {
         count(0)?;
@@ -388,10 +436,8 @@ fn call(name: &str, args: &[&Expr], scope: &dyn Scope) -> Result<Typed> {
     match name {
         "after" => {
             count(1)?;
-            // A tolerance far below a step: ticks are multiples of a step
-            // that need not be exact in binary.
             Ok((
-                format!("({} >= ({}) - 1e-9)", scope.elapsed(), number(0)?),
+                format!("({} >= ({}) - {EARLY})", elapsed()?, number(0)?),
                 Ty::Bool,
             ))
         }

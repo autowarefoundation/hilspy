@@ -432,7 +432,13 @@ with hilspy.open("ecu://system.json", "json", clock=clock) as ecus:
 A chart has nested and parallel states, entry / during / exit actions, and
 transitions with a guard and an action, in a small expression language
 (`Message.Signal`, `after(0.5)`, `active(State)`, `if a { x } else { y }`,
-...). The active state is an output of the FMU (`state`, and `state.Name` for
+`held(brake >= 10.0, 1.0)`, `rising(button)`, ...). `held(condition, seconds)`
+is true once the condition has been true for that long without a break,
+`rising(condition)` in the one step in which it has become true
+(`rising(!button)`: false). Both look at the condition at the start of every
+step, whichever state is active, so a time may have begun before a state was
+entered (`after` counts from the entry), and what is true from the start of
+the run on has not risen. The active state is an output of the FMU (`state`, and `state.Name` for
 a state with states inside). The studio, a WebAssembly page, checks all of
 it as you type; *Export FMU* saves an FMU with its C source and the chart,
 for this computer's platform.

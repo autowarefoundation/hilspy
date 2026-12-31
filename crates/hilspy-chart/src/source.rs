@@ -53,6 +53,18 @@ static int64_t h_max(int64_t a, int64_t b) { return a > b ? a : b; }
 static int64_t h_abs(int64_t a) { return a < 0 ? (int64_t)(0 - (uint64_t)a) : a; }
 ";
 
+/// What `held()` and `rising()` ask about: taken at the start of every run,
+/// whichever state is active.
+const WATCH: &str = "\
+static void h_watch(Model *m, int i, bool now) {
+    /* What is true from the start on did not rise. */
+    bool before = m->runs ? m->watch[i].now : now;
+    if (!before || m->runs == 0) m->watch[i].since = m->time;
+    m->watch[i].before = before;
+    m->watch[i].now = now;
+}
+";
+
 /// State changes go to the importer's logger as FMI's standard category
 /// `logEvents`; the text of a message is ours ([`crate::parse_event`]).
 const LOG: &str = "\
@@ -275,10 +287,12 @@ impl Chart {
              #define H_TOKEN \"{token}\"\n#define H_STEP {:?}\n\n\
              typedef struct {{\n    fmi3LogMessageCallback log;\n    void *env;\n    bool events;\n    \
              double start;\n    double time;\n    int64_t runs;\n    \
-             double entered[{n}];\n    bool active[{n}];\n    int64_t region[{}];\n",
+             double entered[{n}];\n    bool active[{n}];\n    int64_t region[{}];\n    \
+             struct {{ bool now, before; double since; }} watch[{}];\n",
             self.name,
             self.step,
             regions.len().max(1),
+            checked.watched.len().max(1),
         );
         for (i, v) in self.variables.iter().enumerate() {
             let ty = match v.ty {
@@ -291,6 +305,7 @@ impl Chart {
         }
         c.push_str("} Model;\n\n");
         c.push_str(HELPERS);
+        c.push_str(WATCH);
         c.push_str(LOG);
 
         c.push_str(
@@ -356,10 +371,14 @@ impl Chart {
             }
             c.push_str("0;\n");
         }
+        c.push_str("}\n\nstatic void chart_watch(Model *m) {\n    (void)m; (void)h_watch;\n");
+        for (i, condition) in checked.watched.iter().enumerate() {
+            let _ = writeln!(c, "    h_watch(m, {i}, {condition});");
+        }
         let _ = write!(
             c,
-            "}}\n\nstatic void chart_init(Model *m) {{\n{}    chart_regions(m);\n}}\n\n\
-             static void chart_run(Model *m) {{\n{}    chart_regions(m);\n}}\n\n\
+            "}}\n\nstatic void chart_init(Model *m) {{\n    chart_watch(m);\n{}    chart_regions(m);\n}}\n\n\
+             static void chart_run(Model *m) {{\n    chart_watch(m);\n{}    chart_regions(m);\n}}\n\n\
              #include \"fmu_runtime.c\"\n",
             enter_children(&checked.top, "    "),
             run_children(&checked.top, None),

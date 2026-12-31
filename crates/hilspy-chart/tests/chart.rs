@@ -38,6 +38,8 @@ fn accepts_the_language() {
         "active(Off) && min(count, 3) == 3 && abs(level) > 0.1",
         "if Cmd.On { count > 1 } else { false }",
         "count % 2 == 0 && count / 0 == 0",
+        "held(level >= 10.0, 1.0) || held(count, limit) && rising(!Cmd.On)",
+        "rising(held(active(On) && time() > 1.0, 0.5))",
     ] {
         assert_eq!(problems(guard, ""), Vec::<String>::new(), "{guard}");
     }
@@ -62,6 +64,11 @@ fn explains_what_is_wrong() {
         ("system(1)", "", "unknown function system()"),
         ("active(Nope)", "", "unknown state Nope"),
         ("\"a\" == \"a\"", "", "cannot compare"),
+        ("held(Cmd.On)", "", "takes 2 argument(s), not 1"),
+        ("held(level, 1.0)", "", "a condition is a boolean"),
+        ("held(Cmd.On, Cmd.On)", "", "takes seconds, not a boolean"),
+        ("rising(after(1.0))", "", "is about one state"),
+        ("held(elapsed() > 1.0, 1.0)", "", "is about one state"),
         ("", "Cmd.On = true", "is an input"),
         ("", "limit = 1", "unchangeable parameter"),
         ("", "count = 1.5", "round the value"),

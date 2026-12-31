@@ -275,6 +275,10 @@ fn CodeHelp() -> impl IntoView {
                        int float"</code>
             </p>
             <p>
+                <code>"held(brake >= 10.0, 1.0)"</code>" it has been true for a second · "
+                <code>"rising(button)"</code>" it has just become true"
+            </p>
+            <p>
                 "Actions: "<code>"x = 1.0; n += 1; if a { … } else { … }"</code>
             </p>
             <p>

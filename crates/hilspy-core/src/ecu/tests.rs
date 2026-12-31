@@ -85,6 +85,64 @@ impl Model {
     }
 }
 
+#[test]
+fn conditions_are_held_and_rise() {
+    if !has_compiler() {
+        return;
+    }
+    let mut m = Model::new(json!({
+        "name": "Watch", "step": 0.1, "initial": "Off",
+        "variables": [
+            {"name": "on", "causality": "input", "type": "Boolean", "start": true},
+            {"name": "x", "causality": "input", "type": "Float64"},
+            {"name": "limit", "causality": "parameter", "type": "Float64", "start": 0.3},
+            {"name": "rises", "causality": "output", "type": "Int32"},
+            {"name": "falls", "causality": "output", "type": "Int32"},
+            {"name": "long", "causality": "output", "type": "Boolean"},
+            {"name": "late", "causality": "output", "type": "Int32"}
+        ],
+        "states": [
+            {"id": "Off", "during": "
+                if rising(on) { rises += 1 }
+                if rising(!on) { falls += 1 }
+                long = held(on, limit);
+                if rising(held(on, limit)) { late += 1 }"},
+            {"id": "Pressed"}
+        ],
+        // Not evaluated while `x` is small: the time counts all the same.
+        "transitions": [{"from": "Off", "to": "Pressed", "guard": "x > 5 && held(x > 1, 0.3)"}]
+    }));
+    let mut run = |on: bool| {
+        m.set("on", Value::Bool(on));
+        m.step();
+        ["rises", "falls", "long", "late"]
+            .map(|n| m.text(n))
+            .join(" ")
+    };
+    // True from the start on: held, but it did not rise.
+    assert_eq!(run(true), "0 0 false 0");
+    assert_eq!(run(true), "0 0 false 0");
+    assert_eq!(run(true), "0 0 true 1");
+    assert_eq!(run(false), "0 1 false 1");
+    assert_eq!(run(true), "1 1 false 1");
+    assert_eq!(run(true), "1 1 false 1");
+    assert_eq!(run(true), "1 1 false 1");
+    // A break starts it again.
+    assert_eq!(run(false), "1 2 false 1");
+    for _ in 0..3 {
+        assert!(run(true).ends_with("false 1"));
+    }
+    assert_eq!(run(true), "2 2 true 2");
+    assert_eq!(run(true), "2 2 true 2");
+
+    m.set("x", Value::Float(2.0));
+    for _ in 0..5 {
+        assert_eq!(m.step().text("state"), "Off");
+    }
+    m.set("x", Value::Float(6.0));
+    assert_eq!(m.step().text("state"), "Pressed");
+}
+
 /// Every action appends a digit to `trace`, so its digits are the order
 /// things happened in.
 fn mark(digit: u32) -> String {
