@@ -365,7 +365,7 @@ of its own.
   the rest. Two things (`Subject`) are searched:
   * a chart alone (`chart.rs`) for how each transition happens. It runs
     thousands of times in a second.
-  * an ECU beside its reference (`pair.rs`) for a difference: the chart is
+  * an ECU beside its reference (`compare.rs`) for a difference: the chart is
     the oracle, so nobody has to write down what is right. They run in the
     engine as in any comparison, but only the two of them and on `mem://`
     buses, where the search takes the place of the other ECUs. A run takes

@@ -48,7 +48,7 @@ fn door() -> serde_json::Value {
 #[test]
 fn finds_the_way_through_a_chart() {
     // It ends when all are found.
-    let Some(r) = report(door(), json!({"seconds": 60})) else {
+    let Some(r) = report(door(), json!({"seconds": 600, "runs": 200_000})) else {
         return;
     };
     for t in r["transitions"].as_array().unwrap() {
@@ -66,7 +66,7 @@ fn finds_the_way_through_a_chart() {
 
 #[test]
 fn replays_what_it_found() {
-    let Some(found) = report(door(), json!({"seconds": 60})) else {
+    let Some(found) = report(door(), json!({"seconds": 600, "runs": 200_000})) else {
         return;
     };
     let again = |chart: serde_json::Value, report: &serde_json::Value| {
@@ -191,11 +191,13 @@ BA_ "GenMsgCycleTime" BO_ 2 10;
         .to_string(),
     );
     let (path, current) = (dir.path().join("system.json"), dir.path().join("current"));
-    let search = Search::parse(r#"{"seconds": 30}"#).unwrap();
+    let search = Search::parse(r#"{"seconds": 600, "runs": 1000}"#).unwrap();
     let found = match contrast(&path, None, &search, &current) {
         Err(e) if e.to_string().contains("needs a C compiler") => return,
         r => r.unwrap(),
     };
+    // By the seed and the runs alone, not by how fast it is.
+    assert_eq!(contrast(&path, None, &search, &current).unwrap(), found);
     let r: serde_json::Value = serde_json::from_str(&found).unwrap();
     let d = &r["differences"][0];
     assert_eq!((&d["kind"], &d["signal"]), (&json!("value"), &json!("On")));

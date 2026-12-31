@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 use hilspy_chart::{
     is_chart, Causality, Chart, Logging, System, NEVER, REFERENCE_SUFFIX, RX_AGE, TX_ENABLE,
 };
+use libafl_bolts::HasLen;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -363,6 +365,9 @@ fn limits(network: Option<&Database>, message: &str, signal: &str) -> Limits {
 }
 
 impl Subject for Pair {
+    /// A run is slow: with more, the time ends before each had its turn.
+    const TRIES: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+
     fn inputs(&self) -> &Inputs {
         &self.inputs
     }
@@ -601,7 +606,7 @@ pub fn contrast(path: &Path, ecu: Option<&str>, search: &Search, current: &Path)
     )?;
     let alone = Search {
         seconds: search.seconds * ALONE,
-        runs: search.runs.map(|n| n.saturating_mul(20)),
+        runs: search.runs.map(|n| n.saturating_mul(5)),
         ..search.clone()
     };
     let mut reference = Alone {
@@ -609,11 +614,14 @@ pub fn contrast(path: &Path, ecu: Option<&str>, search: &Search, current: &Path)
         fmu,
         pair: &mut pair,
     };
-    let (_, first) = look_for(&mut reference, &alone, Vec::new())?;
+    let begin = Instant::now();
+    let (_, mut first) = look_for(&mut reference, &alone, Vec::new())?;
+    // Only those are kept that do something new: of many alike the shortest.
+    first.sort_by_key(HasLen::len);
     pair.watch.taken.fill(false);
     pair.runs = 0;
     let rest = Search {
-        seconds: search.seconds * (1.0 - ALONE),
+        seconds: (search.seconds - begin.elapsed().as_secs_f64()).max(0.0),
         ..search.clone()
     };
     let (found, _) = look_for(&mut pair, &rest, first)?;

@@ -175,7 +175,7 @@ def test_a_difference_is_found_and_shown(tmp_path: Path) -> None:
     project = Project(directory / "sil.json")
     # The chart of the reference is there to look at.
     assert "brake.chart.json" in project.load()["charts"]
-    report = project.fuzz("BRAKE", 20.0, 0)
+    report = project.fuzz("BRAKE", 20.0, 0)  # every run shows it
     [difference] = report["differences"]
     shown = project.replay("BRAKE", difference)
     assert shown["failed"]
