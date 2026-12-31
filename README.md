@@ -460,6 +460,14 @@ Brake.Pressure += fmin(demand - Brake.Pressure, rate * 0.01);       /* an action
   But it is C: an integer divided by zero or an endless loop stops the
   program that runs the chart.
 
+The studio draws no guard over a line, a border or another text, wherever the
+states are: it bends the transitions around the states and each other, and
+shortens a guard to the room there is (point at the transition, or select it,
+for all of it; more room between the states shows more). Lines can still cross
+where the states leave no other way. Drag a line to bend it yourself; it then stays so. The
+number at the start of a transition is its rank among those of its state: the
+first whose guard holds is taken.
+
 The studio, a WebAssembly page, has the code compiled as you type and shows
 what the compiler says at its field; *Export FMU* saves an FMU with its C
 source and the chart, for this computer's platform.

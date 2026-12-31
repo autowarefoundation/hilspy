@@ -6,6 +6,7 @@
 mod api;
 mod canvas;
 mod geometry;
+mod routes;
 mod side;
 mod store;
 mod trace;

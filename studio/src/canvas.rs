@@ -7,22 +7,14 @@ use leptos::prelude::*;
 use leptos::svg;
 use wasm_bindgen::JsCast;
 
-use crate::geometry::{self, bend_to, bounds, hit, index, line, order, within, Rect, MIN_H, MIN_W};
+use crate::geometry::{self, bend_to, bounds, hit, index, order, within, Rect, MIN_H, MIN_W};
+use crate::routes::{clip, label_text, routes, Initial, Route, Routes, CODE};
 use crate::store::{fix_initials, fresh, reparent, store, Selection, Store};
-
-/// What shows of code in a box of this width.
-fn clip(text: &str, width: f64) -> String {
-    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let room = (width / 6.3).max(4.0) as usize;
-    if one.chars().count() <= room {
-        return one;
-    }
-    one.chars().take(room - 1).chain(['…']).collect()
-}
 
 fn draw_state(
     chart: &Chart,
     i: usize,
+    room: f64,
     active: &HashSet<String>,
     selected: bool,
     wrong: bool,
@@ -51,8 +43,8 @@ fn draw_state(
         ("during", &s.during),
         ("exit", &s.exit),
     ] {
-        if !text.trim().is_empty() {
-            code.push(clip(&format!("{name}: {text}"), r.w - 16.0));
+        if !text.trim().is_empty() && room > 0.0 {
+            code.push(clip(&format!("{name}: {text}"), room, CODE));
         }
     }
     let (title_y, code_y) = if composite || !code.is_empty() {
@@ -93,45 +85,30 @@ fn draw_state(
 }
 
 /// The dot and arrow of the state entered first.
-fn draw_initial(chart: &Chart, id: &Option<String>) -> Option<impl IntoView> {
-    let r = Rect::of(&chart.states[index(chart, id.as_deref()?)?]);
-    let (x, y) = (r.x + 16.0, r.y);
-    Some(view! {
+fn draw_initial(i: Initial) -> impl IntoView {
+    let ((x, y), (tx, ty)) = (i.from, i.to);
+    view! {
         <g class="initial">
-            <circle cx=x cy=y - 18.0 r="4"/>
-            <path d=format!("M{x} {} L{x} {}", y - 18.0, y - 1.0) marker-end="url(#arrow)"/>
+            <circle cx=x cy=y r="4"/>
+            <path d=format!("M{x} {y} L{tx} {ty}") marker-end="url(#arrow)"/>
         </g>
-    })
-}
-
-fn line_of(chart: &Chart, t: &Transition) -> Option<geometry::Line> {
-    let (a, b) = (index(chart, &t.from)?, index(chart, &t.to)?);
-    let nested = within(chart, a, b) || within(chart, b, a);
-    Some(line(
-        Rect::of(&chart.states[a]),
-        Rect::of(&chart.states[b]),
-        nested,
-        t.bend,
-    ))
+    }
 }
 
 fn draw_transition(
     chart: &Chart,
     i: usize,
+    route: &Route,
     recent: bool,
     selected: bool,
     wrong: bool,
-) -> Option<impl IntoView> {
+) -> impl IntoView {
     let t = &chart.transitions[i];
-    let l = line_of(chart, t)?;
+    let l = &route.line;
     let siblings: Vec<usize> = (0..chart.transitions.len())
         .filter(|&k| chart.transitions[k].from == t.from)
         .collect();
     let rank = siblings.iter().position(|&k| k == i).unwrap_or(0) + 1;
-    let mut label = t.guard.trim().to_owned();
-    if !t.action.trim().is_empty() {
-        label = format!("{label} / {}", t.action.trim());
-    }
     let class = format!(
         "transition{}{}{}",
         if recent { " recent" } else { "" },
@@ -145,8 +122,9 @@ fn draw_transition(
     } else {
         "url(#arrow)"
     };
-    Some(view! {
+    view! {
         <g class=class data-transition=i.to_string()>
+            <title>{label_text(chart, i)}</title>
             <path class="hit" d=l.path.clone()/>
             <path class="line" d=l.path.clone() marker-end=marker/>
             {(siblings.len() > 1).then(|| view! {
@@ -155,15 +133,14 @@ fn draw_transition(
                     <text x=l.start.0 y=l.start.1 + 3.5>{rank}</text>
                 </g>
             })}
-            <text class="label" x=l.label.0 y=l.label.1 text-anchor=l.anchor>
-                {if selected { label.clone() } else { clip(&label, l.room) }}
-                <title>{label.clone()}</title>
-            </text>
+            {route.label.clone().map(|l| view! {
+                <text class="label" x=l.x y=l.y text-anchor=l.anchor>{l.text}</text>
+            })}
             {selected.then(|| view! {
                 <circle class="handle" cx=l.middle.0 cy=l.middle.1 r="5"/>
             })}
         </g>
-    })
+    }
 }
 
 /// The active states of an ECU, and the transitions it just took.
@@ -187,6 +164,7 @@ fn live(store: Store, ecu: String) -> Memo<Live> {
 fn draw(
     store: Store,
     chart: &Chart,
+    routes: &Routes,
     model: &str,
     live: &Live,
     selection: Selection,
@@ -204,6 +182,7 @@ fn draw(
             draw_state(
                 chart,
                 i,
+                routes.code[i],
                 active,
                 selection == Selection::State(i),
                 wrong.contains(&("state", i)),
@@ -211,19 +190,21 @@ fn draw(
             )
         })
         .collect_view();
-    let initials = std::iter::once(&chart.initial)
-        .chain(chart.states.iter().map(|s| &s.initial))
-        .map(|i| draw_initial(chart, i))
-        .collect_view();
-    let transitions = (0..chart.transitions.len())
-        .map(|i| {
-            draw_transition(
+    let initials = routes.initials.iter().map(|i| draw_initial(*i));
+    let initials = initials.collect_view();
+    let transitions = routes
+        .transitions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, route)| {
+            Some(draw_transition(
                 chart,
                 i,
+                route.as_ref()?,
                 recent.contains(&i),
                 selection == Selection::Transition(i),
                 wrong.contains(&("transition", i)),
-            )
+            ))
         })
         .collect_view();
     view! { <g>{states}{initials}{transitions}</g> }
@@ -254,10 +235,11 @@ pub fn MiniChart(ecu: String) -> impl IntoView {
     move || {
         chart.get().map(|(c, model)| {
             let b = bounds(&c);
+            let routes = routes(&c);
             view! {
                 <svg class="chart mini" viewBox=format!("{} {} {} {}", b.x, b.y, b.w, b.h)>
                     <defs>{arrows()}</defs>
-                    {live.with(|l| draw(store, &c, &model, l, Selection::Nothing, false))}
+                    {live.with(|l| draw(store, &c, &routes, &model, l, Selection::Nothing, false))}
                 </svg>
             }
         })
@@ -366,6 +348,12 @@ pub fn Editor(ecu: String) -> impl IntoView {
         k: 1.0,
     });
     let drag = RwSignal::new(None::<Drag>);
+    // Not again for each state that becomes active.
+    let drawn = Memo::new(move |_| {
+        let chart = store.chart()?;
+        let routes = routes(&chart);
+        Some((chart, routes))
+    });
 
     let size = move || {
         svg.get_untracked().map_or((800.0, 500.0), |s| {
@@ -378,6 +366,13 @@ pub fn Editor(ecu: String) -> impl IntoView {
             return;
         };
         let (b, (w, h)) = (bounds(&c), size());
+        // Above the hint at the bottom.
+        let hint = if untrack(|| store.editable()) {
+            28.0
+        } else {
+            0.0
+        };
+        let h = (h - hint).max(1.0);
         let k = (w / b.w).min(h / b.h).clamp(0.2, 1.25);
         camera.set(Camera {
             x: b.x - (w / k - b.w) / 2.0,
@@ -623,10 +618,9 @@ pub fn Editor(ecu: String) -> impl IntoView {
                 }>
                     {move || {
                         let model = store.model().unwrap_or_default();
-                        store.chart().map(|c| {
-                            live.with(|l| {
-                                draw(store, &c, &model, l, store.selection.get(), store.editable())
-                            })
+                        let (selection, editable) = (store.selection.get(), store.editable());
+                        drawn.get().map(|(c, routes)| {
+                            live.with(|l| draw(store, &c, &routes, &model, l, selection, editable))
                         })
                     }}
                     {move || match drag.get() {

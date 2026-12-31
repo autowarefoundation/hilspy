@@ -131,12 +131,28 @@ pub struct Line {
     pub start: (f64, f64),
     /// Its middle, where it is bent.
     pub middle: (f64, f64),
-    /// Where its label is, and what of the label is there (`text-anchor`).
-    /// Of two lines between the same states, each has it on its outer side.
-    pub label: (f64, f64),
-    pub anchor: &'static str,
-    /// How wide its label may be before it covers what the line connects.
-    pub room: f64,
+    /// Points along it, from its start to its end.
+    pub points: Vec<(f64, f64)>,
+}
+
+/// Points along a curve of these control points.
+fn along(controls: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let point = |t: f64| {
+        let mut p = controls.to_vec();
+        while p.len() > 1 {
+            p = p
+                .windows(2)
+                .map(|w| {
+                    (
+                        w[0].0 + (w[1].0 - w[0].0) * t,
+                        w[0].1 + (w[1].1 - w[0].1) * t,
+                    )
+                })
+                .collect();
+        }
+        p[0]
+    };
+    (0..=24).map(|i| point(f64::from(i) / 24.0)).collect()
 }
 
 /// The line between two states (`nested`: one contains the other), bent
@@ -146,22 +162,16 @@ pub fn line(a: Rect, b: Rect, nested: bool, bend: f64) -> Line {
         // A loop at the top right corner.
         let (x, y) = (a.x + a.w - 40.0, a.y);
         let up = 45.0 + bend.abs();
+        let (c, d) = ((x, y - up), (a.x + a.w + 40.0, y - up / 2.0));
+        let end = (a.x + a.w, y + 18.0);
         return Line {
             path: format!(
-                "M{:.1} {y:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
-                x,
-                x,
-                y - up,
-                a.x + a.w + 40.0,
-                y - up / 2.0,
-                a.x + a.w,
-                y + 18.0
+                "M{x:.1} {y:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
+                c.0, c.1, d.0, d.1, end.0, end.1
             ),
             start: (x, y),
             middle: (x + 20.0, y - up * 0.62),
-            label: (x + 20.0, y - up * 0.62 - 6.0),
-            anchor: "middle",
-            room: 240.0,
+            points: along(&[(x, y), c, d, end]),
         };
     }
     let (from, to) = if nested {
@@ -197,16 +207,6 @@ pub fn line(a: Rect, b: Rect, nested: bool, bend: f64) -> Line {
         2.0 * mid.0 - (from.0 + to.0) / 2.0,
         2.0 * mid.1 - (from.1 + to.1) / 2.0,
     );
-    let (label, anchor, room) = if dx.abs() > dy.abs() {
-        let side = if dx > 0.0 { 14.0 } else { -6.0 };
-        // Above or below a bent line is space; beside it are the states.
-        let room = if bend.abs() < 30.0 { dx.abs() } else { 240.0 };
-        ((mid.0, mid.1 + side), "middle", room.max(90.0))
-    } else if dy > 0.0 {
-        ((mid.0 - 7.0, mid.1 + 4.0), "end", 150.0)
-    } else {
-        ((mid.0 + 7.0, mid.1 + 4.0), "start", 150.0)
-    };
     Line {
         path: format!(
             "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
@@ -214,9 +214,7 @@ pub fn line(a: Rect, b: Rect, nested: bool, bend: f64) -> Line {
         ),
         start: from,
         middle: mid,
-        label,
-        anchor,
-        room,
+        points: along(&[from, control, to]),
     }
 }
 
