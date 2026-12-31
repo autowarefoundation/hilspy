@@ -1,5 +1,5 @@
 //! What `hilspy.studio` and `hilspy.examples` need beyond the public API:
-//! building the FMU of a chart, the C compiler for it, and reading a network
+//! checking and building the FMU of a chart, the C compiler for it, and reading a network
 //! description. Texts are JSON.
 
 use std::ffi::OsString;
@@ -31,6 +31,14 @@ pub(crate) fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyfunction(name = "_build_fmu")]
 pub(crate) fn build_fmu(py: Python<'_>, chart: &str, path: PathBuf) -> PyResult<()> {
     py.detach(|| ecu::build_fmu(&ecu::parse_chart(chart)?, &path))
+        .py()
+}
+
+/// Everything wrong with the state chart `chart`, as a JSON list of `kind`,
+/// `index`, `field` and `message`; its code is compiled, not run.
+#[pyfunction(name = "_check_chart")]
+pub(crate) fn check_chart(py: Python<'_>, chart: &str) -> PyResult<String> {
+    py.detach(|| ecu::check_chart(&ecu::parse_chart(chart)?))
         .py()
 }
 

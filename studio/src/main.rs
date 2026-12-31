@@ -1,6 +1,7 @@
 //! The page of `hilspy.studio`: virtual ECUs as state charts, edited, run
 //! and watched. Rust compiled to WebAssembly; the charts are checked here by
-//! the same code (`hilspy-chart`) that translates them to FMUs.
+//! the same code (`hilspy-chart`) that builds them into FMUs, the C in them by
+//! the server's compiler.
 
 mod api;
 mod canvas;
@@ -46,6 +47,21 @@ fn App() -> impl IntoView {
         if store.dirty.get_untracked() {
             e.prevent_default();
         }
+    });
+    // The C in the charts is compiled once typing pauses.
+    let edits = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        store.charts.track();
+        edits.update_value(|n| *n += 1);
+        let now = edits.get_value();
+        set_timeout(
+            move || {
+                if edits.get_value() == now {
+                    spawn_local(store.check());
+                }
+            },
+            std::time::Duration::from_millis(400),
+        );
     });
     // Messages go away by themselves, unless a newer one has come.
     Effect::new(move |_| {

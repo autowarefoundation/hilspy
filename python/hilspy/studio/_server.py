@@ -131,6 +131,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/build":
             self._send(project.build(body["chart"]), "application/octet-stream")
             return
+        if path == "/api/check":
+            self._json(project.check(body["chart"]))
+            return
         if path == "/api/save":
             project.save(body["system"], body["charts"])
         elif path == "/api/network":

@@ -60,6 +60,9 @@ pub struct Store {
     /// Models that could not be read.
     pub unreadable: RwSignal<BTreeMap<String, String>>,
     pub problems: Memo<BTreeMap<String, Vec<Problem>>>,
+    /// What the server's C compiler says about the code of a chart, and the
+    /// chart it was asked about.
+    code: RwSignal<BTreeMap<String, (Chart, Vec<Problem>)>>,
     /// The ECU shown; none: all of them.
     pub ecu: RwSignal<Option<String>>,
     pub selection: RwSignal<Selection>,
@@ -90,6 +93,7 @@ pub fn store() -> Store {
 impl Store {
     pub fn new() -> Self {
         let charts = RwSignal::new(BTreeMap::<String, Chart>::new());
+        let code = RwSignal::new(BTreeMap::<String, (Chart, Vec<Problem>)>::new());
         Self {
             path: RwSignal::default(),
             system: RwSignal::default(),
@@ -98,12 +102,21 @@ impl Store {
             unreadable: RwSignal::default(),
             problems: Memo::new(move |_| {
                 charts.with(|c| {
-                    c.iter()
-                        .map(|(k, c)| (k.clone(), c.check()))
-                        .filter(|(_, p)| !p.is_empty())
-                        .collect()
+                    code.with(|code| {
+                        c.iter()
+                            .map(|(k, c)| {
+                                let mut found = c.check();
+                                if let Some((_, p)) = code.get(k).filter(|(of, _)| of == c) {
+                                    found.extend(p.iter().cloned());
+                                }
+                                (k.clone(), found)
+                            })
+                            .filter(|(_, p)| !p.is_empty())
+                            .collect()
+                    })
                 })
             }),
+            code,
             ecu: RwSignal::default(),
             selection: RwSignal::default(),
             dirty: RwSignal::default(),
@@ -331,8 +344,34 @@ impl Store {
         }
     }
 
+    /// Have the code of the charts compiled that changed since the last time.
+    pub async fn check(self) {
+        let known = self.code.get_untracked();
+        let charts = self.charts.get_untracked();
+        for (model, chart) in charts {
+            let checked = known.get(&model).is_some_and(|(of, _)| *of == chart);
+            // An FMU is built already; a chart with other problems has no C.
+            if checked || !is_chart(&model) || !chart.check().is_empty() {
+                continue;
+            }
+            let found = api::ask("/api/check", &json!({"chart": chart})).await;
+            let found: Vec<Problem> = found.unwrap_or_else(|message| {
+                vec![Problem {
+                    kind: "chart",
+                    index: 0,
+                    field: "code",
+                    message,
+                }]
+            });
+            self.code.update(|c| {
+                c.insert(model, (chart, found));
+            });
+        }
+    }
+
     /// Save and run, unless a chart has something wrong with it.
     pub async fn run(self) {
+        self.check().await;
         let system = self.system.get_untracked();
         let bad = self
             .problems

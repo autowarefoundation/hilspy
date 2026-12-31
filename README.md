@@ -430,19 +430,47 @@ with hilspy.open("ecu://system.json", "json", clock=clock) as ecus:
   its text: the text above is hilspy's.
 
 A chart has nested and parallel states, entry / during / exit actions, and
-transitions with a guard and an action, in a small expression language
-(`Message.Signal`, `after(0.5)`, `active(State)`, `if a { x } else { y }`,
-...). The active state is an output of the FMU (`state`, and `state.Name` for
-a state with states inside). The studio, a WebAssembly page, checks all of
-it as you type; *Export FMU* saves an FMU with its C source and the chart,
-for this computer's platform.
+transitions with a guard and an action. The active state is an output of the
+FMU (`state`, and `state.Name` for a state with states inside).
+
+**The code in a chart is C**, compiled as it is written: a guard is an
+expression, an action is statements.
+
+```c
+VehicleState.Mode != VehicleState_Mode_Off && active(Watching)      /* a guard */
+Brake.Pressure += fmin(demand - Brake.Pressure, rate * 0.01);       /* an action */
+```
+
+* The chart's variables are C variables (`double`, `int32_t`, `bool`), a
+  signal is a member of its message (`VehicleState.Speed`), and the values of
+  an enumeration are constants: `VehicleState_Mode_Off`. Inputs and
+  parameters are `const`, and in a guard everything is. `<math.h>` and
+  `<stdlib.h>` are there.
+* `after(0.5)`: half a second after the state was entered; `elapsed()`: that
+  time; `time()`: since the start; `active(State)`: whether a state is active.
+* `held(brake >= 10.0, 1.0)`: the condition has been true for a second
+  without a break. `rising(button)`: it has become true in this step
+  (`rising(!button)`: false). What is true from the start of the run on has
+  not risen. A guard that uses them is looked at in every step, whichever
+  state is active, so the time may have begun before the state was entered;
+  in an action they see only the steps in which it runs. As C does not
+  evaluate what follows a false `a &&`, write them first:
+  `held(brake >= 10.0, 1.0) && a`.
+* Warnings that point to a mistake are errors: `count = 1.5` needs a cast.
+  But it is C: an integer divided by zero or an endless loop stops the
+  program that runs the chart.
+
+The studio, a WebAssembly page, has the code compiled as you type and shows
+what the compiler says at its field; *Export FMU* saves an FMU with its C
+source and the chart, for this computer's platform.
 
 A chart is compiled when it is run. hilspy uses `$CC` or the C compiler
 installed (`cc`, `gcc`, `clang`; `cl` on Windows); on a computer without one,
 `pip install "hilspy[ecu]"` brings one along (Zig's, about 100 MB to
 download) and there is nothing to set up. Running an FMU of another tool needs
 no compiler. An FMU is native code that runs with your
-rights: open only system files and FMUs you trust. The studio serves this
+rights, and so is the C in a chart: open only system files, charts and FMUs
+you trust. The studio serves this
 computer only. Bus simulation inside FMUs (FMI-LS-BUS) is not supported.
 
 ### Finding bugs in embedded code

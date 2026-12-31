@@ -3,9 +3,9 @@
 use std::fmt::Write;
 
 use crate::chart::{
-    c_variable, path, region_name, Causality, Chart, Checked, Children, Parent, Problem, Start,
-    Type, NO_STATE,
+    path, region_name, Causality, Chart, Checked, Children, Parent, Problem, Start, Type, NO_STATE,
 };
+use crate::code::{c_type, field, function, functions, watched};
 
 /// Where the FMU keeps the chart, so that it can be edited again.
 pub const CHART_ENTRY: &str = "extra/io.github.autowarefoundation.hilspy/chart.json";
@@ -31,27 +31,6 @@ const HEADERS: [(&str, &str); 3] = [
         include_str!("../fmi3/fmi3Functions.h"),
     ),
 ];
-
-/// The helpers of translated expressions.
-const HELPERS: &str = "\
-/* Saturates; NaN gives 0. */
-static int64_t h_int(double x) {
-    if (!(x == x)) return 0;
-    if (x >= 9.2233720368547748e18) return INT64_MAX;
-    if (x <= -9.2233720368547748e18) return INT64_MIN;
-    return (int64_t)x;
-}
-/* Division by zero gives 0. */
-static int64_t h_div(int64_t a, int64_t b) {
-    if (b == 0) return 0;
-    if (b == -1) return (int64_t)(0 - (uint64_t)a);
-    return a / b;
-}
-static int64_t h_mod(int64_t a, int64_t b) { return (b == 0 || b == -1) ? 0 : a % b; }
-static int64_t h_min(int64_t a, int64_t b) { return a < b ? a : b; }
-static int64_t h_max(int64_t a, int64_t b) { return a > b ? a : b; }
-static int64_t h_abs(int64_t a) { return a < 0 ? (int64_t)(0 - (uint64_t)a) : a; }
-";
 
 /// State changes go to the importer's logger as FMI's standard category
 /// `logEvents`; the text of a message is ours ([`crate::parse_event`]).
@@ -273,24 +252,20 @@ impl Chart {
              #include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n\
              #include \"fmi3Functions.h\"\n\n\
              #define H_TOKEN \"{token}\"\n#define H_STEP {:?}\n\n\
+             typedef struct {{ bool now, rose; int64_t run; double since; }} Watch;\n\n\
              typedef struct {{\n    fmi3LogMessageCallback log;\n    void *env;\n    bool events;\n    \
              double start;\n    double time;\n    int64_t runs;\n    \
-             double entered[{n}];\n    bool active[{n}];\n    int64_t region[{}];\n",
+             double entered[{n}];\n    bool active[{n}];\n    int64_t region[{}];\n    \
+             Watch watch[{}];\n",
             self.name,
             self.step,
             regions.len().max(1),
+            watched(self).max(1),
         );
         for (i, v) in self.variables.iter().enumerate() {
-            let ty = match v.ty {
-                Type::Float64 => "double",
-                Type::Int32 => "int32_t",
-                Type::Boolean => "bool",
-                Type::Enumeration => "int64_t",
-            };
-            let _ = writeln!(c, "    {ty} v{i}; /* {} */", v.name);
+            let _ = writeln!(c, "    {} v{i}; /* {} */", c_type(v.ty), v.name);
         }
         c.push_str("} Model;\n\n");
-        c.push_str(HELPERS);
         c.push_str(LOG);
 
         c.push_str(
@@ -315,9 +290,11 @@ impl Chart {
         }
         c.push_str("};\n\nstatic void chart_defaults(Model *m) {\n");
         for (i, s) in checked.starts.iter().enumerate() {
-            let _ = writeln!(c, "    {} = {};", c_variable(i), s.c());
+            let _ = writeln!(c, "    {} = {};", field("m", i), s.c());
         }
-        c.push_str("    (void)m;\n}\n\n");
+        c.push_str("    (void)m;\n}\n");
+        c.push_str(&functions(self));
+        c.push('\n');
 
         let gen = Gen {
             chart: self,
@@ -338,13 +315,17 @@ impl Chart {
                  static void inside_{i}(Model *m) {{\n    (void)m;\n{}}}\n\
                  static void exit_{i}(Model *m) {{\n",
                 self.states[i].id,
-                s.entry,
+                call("state", i, "entry", &self.states[i].entry),
                 enter_children(&s.children, "    "),
             );
             for ch in s.children.ids.iter().rev() {
                 let _ = writeln!(c, "    if (m->active[{ch}]) exit_{ch}(m);");
             }
-            let _ = write!(c, "    {}\n    m->active[{i}] = false;\n}}\n", s.exit);
+            let _ = write!(
+                c,
+                "    {}\n    m->active[{i}] = false;\n}}\n",
+                call("state", i, "exit", &self.states[i].exit)
+            );
             c.push_str(&gen.run(i));
         }
 
@@ -358,8 +339,8 @@ impl Chart {
         }
         let _ = write!(
             c,
-            "}}\n\nstatic void chart_init(Model *m) {{\n{}    chart_regions(m);\n}}\n\n\
-             static void chart_run(Model *m) {{\n{}    chart_regions(m);\n}}\n\n\
+            "}}\n\nstatic void chart_init(Model *m) {{\n    chart_watch(m);\n{}    chart_regions(m);\n}}\n\n\
+             static void chart_run(Model *m) {{\n    chart_watch(m);\n{}    chart_regions(m);\n}}\n\n\
              #include \"fmu_runtime.c\"\n",
             enter_children(&checked.top, "    "),
             run_children(&checked.top, None),
@@ -413,6 +394,14 @@ fn run_children(children: &Children, depth: Option<usize>) -> String {
     out
 }
 
+/// The call of a piece of code, if there is any.
+fn call(kind: &str, index: usize, field: &str, text: &str) -> String {
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    format!("{}(m);", function(kind, index, field))
+}
+
 struct Gen<'a> {
     chart: &'a Chart,
     checked: &'a Checked,
@@ -437,13 +426,16 @@ impl Gen<'_> {
             let drawn = &self.chart.transitions[k];
             let event = event_text(k, &drawn.from, &drawn.to, drawn.guard.trim());
             let scope_depth = t.scope.map_or(0, |a| self.path(a).len());
+            let guard = match drawn.guard.trim() {
+                "" => "true".into(),
+                _ => format!("{}(m)", function("transition", k, "guard")),
+            };
             let _ = write!(
                 c,
-                "    if ({}) {{\n        h_event(m, {});\n        exit_{}(m);\n        {}\n{}        return {};\n    }}\n",
-                t.guard,
+                "    if ({guard}) {{\n        h_event(m, {});\n        exit_{}(m);\n        {}\n{}        return {};\n    }}\n",
                 c_string(&event),
                 self.path(i)[scope_depth],
-                t.action,
+                call("transition", k, "action", &drawn.action),
                 self.enter_path(&self.path(t.to)[scope_depth..]),
                 scope_depth + 1,
             );
@@ -451,7 +443,7 @@ impl Gen<'_> {
         let _ = write!(
             c,
             "    {}\n{}    return 0;\n}}\n",
-            s.during,
+            call("state", i, "during", &self.chart.states[i].during),
             run_children(&s.children, Some(depth))
         );
         c

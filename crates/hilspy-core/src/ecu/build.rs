@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use fmi_rs::fmi3::native::PLATFORM_TUPLE;
-use hilspy_chart::Chart;
+use hilspy_chart::{diagnostics, Chart, Problem};
 
 use crate::error::{Error, Result};
 
@@ -19,28 +19,19 @@ pub fn parse_chart(text: &str) -> Result<Chart> {
 /// Build the FMI 3.0 co-simulation FMU of `chart` into the file `fmu`. It
 /// holds the C sources too, so that it can be built for other platforms.
 pub fn build_fmu(chart: &Chart, fmu: &Path) -> Result<()> {
-    let files = chart.sources().map_err(|problems| {
-        let all: Vec<_> = problems.iter().map(|p| p.describe(chart)).collect();
-        Error::Config(format!("chart {}: {}", chart.name, all.join("; ")))
-    })?;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("fmu");
-    for f in files {
-        let path = root.join(f.path);
-        std::fs::create_dir_all(path.parent().unwrap_or(&root))?;
-        std::fs::write(path, f.text)?;
-    }
+    write_sources(chart, &root).map_err(|problems| wrong(chart, &problems))??;
     let binaries = root.join("binaries").join(PLATFORM_TUPLE);
     std::fs::create_dir_all(&binaries)?;
     let library = format!("{}{}", chart.name, std::env::consts::DLL_SUFFIX);
     // Objects go here, not into the FMU.
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work)?;
-    compile(
-        &root.join("sources").join("chart.c"),
-        &work.join(&library),
-        &work,
-    )?;
+    let problems = compile(&root, &work.join(&library), true, &work)?;
+    if !problems.is_empty() {
+        return Err(wrong(chart, &problems));
+    }
     std::fs::rename(work.join(&library), binaries.join(&library))?;
 
     // Written beside its place and moved there, so that a reader never sees
@@ -63,6 +54,40 @@ pub fn build_fmu(chart: &Chart, fmu: &Path) -> Result<()> {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
     }
     file.persist(fmu).map_err(|e| Error::Io(e.error))
+}
+
+/// Everything wrong with a chart, its code included, which the C compiler
+/// checks, as a JSON list; nothing is run.
+pub fn check_chart(chart: &Chart) -> Result<String> {
+    let problems = check(chart)?;
+    serde_json::to_string(&problems).map_err(|e| Error::Config(e.to_string()))
+}
+
+pub(super) fn check(chart: &Chart) -> Result<Vec<Problem>> {
+    let dir = tempfile::tempdir()?;
+    match write_sources(chart, dir.path()) {
+        Err(problems) => return Ok(problems),
+        Ok(written) => written?,
+    }
+    compile(dir.path(), &dir.path().join("chart.o"), false, dir.path())
+}
+
+fn wrong(chart: &Chart, problems: &[Problem]) -> Error {
+    let all: Vec<_> = problems.iter().map(|p| p.describe(chart)).collect();
+    Error::Config(format!("chart {}: {}", chart.name, all.join("; ")))
+}
+
+/// The files of the FMU, less the library, into `root`; or what is wrong.
+fn write_sources(
+    chart: &Chart,
+    root: &Path,
+) -> std::result::Result<std::io::Result<()>, Vec<Problem>> {
+    let files = chart.sources()?;
+    Ok(files.iter().try_for_each(|f| {
+        let path = root.join(f.path);
+        std::fs::create_dir_all(path.parent().unwrap_or(root))?;
+        std::fs::write(path, &f.text)
+    }))
 }
 
 /// A command: a program and its first arguments.
@@ -119,7 +144,10 @@ pub(super) fn find_compiler(
         })
 }
 
-fn compile(source: &Path, library: &Path, work: &Path) -> Result<()> {
+/// Compile the sources of the FMU in `root` into `output`, a shared library
+/// or an object file; or what is wrong with the code of the chart.
+fn compile(root: &Path, output: &Path, link: bool, work: &Path) -> Result<Vec<Problem>> {
+    let source = root.join("sources").join("chart.c");
     let (program, args) = compiler()?;
     let mut command = Command::new(&program);
     command.args(args).current_dir(work);
@@ -127,30 +155,35 @@ fn compile(source: &Path, library: &Path, work: &Path) -> Result<()> {
         .file_stem()
         .is_some_and(|n| n.eq_ignore_ascii_case("cl"));
     if msvc {
-        command
-            .args(["/nologo", "/O2", "/LD", "/utf-8"])
-            .arg(source)
-            .arg(format!("/Fe:{}", library.display()));
+        command.args(["/nologo", "/O2", "/W3", "/utf-8"]);
+        command.args([if link { "/LD" } else { "/c" }]).arg(source);
+        let kind = if link { "/Fe:" } else { "/Fo:" };
+        command.arg(format!("{kind}{}", output.display()));
     } else {
         // -fwrapv: an overflowing counter wraps instead of being undefined.
-        command.args(["-std=c99", "-O2", "-fwrapv", "-ffp-contract=off", "-shared"]);
+        command.args(["-std=c99", "-O2", "-fwrapv", "-ffp-contract=off"]);
+        // Of the warnings, only those about the chart's own code count.
+        command.args(["-Wall", "-Wfloat-conversion"]);
+        command.arg(if link { "-shared" } else { "-c" });
         if !cfg!(windows) {
             command.args(["-fPIC", "-fvisibility=hidden"]);
         }
-        command.arg("-o").arg(library).arg(source);
-        if !cfg!(windows) {
+        command.arg("-o").arg(output).arg(source);
+        if link && !cfg!(windows) {
             command.arg("-lm");
         }
     }
-    let output = command
+    let done = command
+        // Its messages are read, so not in the user's language.
+        .env("LC_ALL", "C")
         .output()
         .map_err(|e| Error::Config(format!("cannot run {}: {e}", program.display())))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
-    if text.trim().is_empty() {
-        text = String::from_utf8_lossy(&output.stdout).into_owned();
+    // MSVC writes them to its standard output.
+    let text = [done.stderr, done.stdout].concat();
+    let text = String::from_utf8_lossy(&text);
+    let problems = diagnostics(&text);
+    if done.status.success() || !problems.is_empty() {
+        return Ok(problems);
     }
     let lines: Vec<_> = text.lines().take(20).collect();
     Err(Error::Config(format!(

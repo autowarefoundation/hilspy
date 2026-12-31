@@ -4,7 +4,7 @@ use std::time::Duration;
 use hilspy_chart::{Chart, Logging};
 use serde_json::json;
 
-use super::build::find_compiler;
+use super::build::{check, find_compiler};
 use super::fmu::Fmu;
 use super::{build_fmu, read};
 use crate::{Channel, Clock, Message, Options, Value};
@@ -88,7 +88,7 @@ impl Model {
 /// Every action appends a digit to `trace`, so its digits are the order
 /// things happened in.
 fn mark(digit: u32) -> String {
-    format!("trace = trace * 10 + {digit}")
+    format!("trace = trace * 10 + {digit};")
 }
 
 #[test]
@@ -107,14 +107,14 @@ fn runs_nested_and_parallel_states() {
             {"id": "Off"},
             {"id": "Run", "parallel": true, "entry": mark(1), "exit": mark(9)},
             {"id": "L", "parent": "Run", "initial": "L1", "entry": mark(2), "exit": mark(8)},
-            {"id": "L1", "parent": "L", "entry": mark(3), "exit": mark(7), "during": "trace = 0"},
+            {"id": "L1", "parent": "L", "entry": mark(3), "exit": mark(7), "during": "trace = 0;"},
             {"id": "L2", "parent": "L"},
             {"id": "R", "parent": "Run", "initial": "R1", "entry": mark(4)},
             {"id": "R1", "parent": "R", "entry": mark(5)},
             {"id": "R2", "parent": "R", "entry": mark(6)}
         ],
         "transitions": [
-            {"from": "Off", "to": "R2", "guard": "go", "action": "trace = 0"},
+            {"from": "Off", "to": "R2", "guard": "go", "action": "trace = 0;"},
             {"from": "Run", "to": "Off", "guard": "stop"},
             {"from": "L1", "to": "L2", "guard": "after(0.2)"},
             {"from": "L2", "to": "L2", "guard": "active(R2)", "action": mark(5)},
@@ -181,7 +181,7 @@ fn a_transition_out_stops_the_other_regions() {
         "states": [
             {"id": "Run", "parallel": true},
             {"id": "A", "parent": "Run"},
-            {"id": "B", "parent": "Run", "during": "n += 1"},
+            {"id": "B", "parent": "Run", "during": "n += 1;"},
             {"id": "End"}
         ],
         "transitions": [{"from": "A", "to": "End", "guard": "n == 2"}]
@@ -193,7 +193,7 @@ fn a_transition_out_stops_the_other_regions() {
 }
 
 #[test]
-fn calculates_and_survives_bad_arithmetic() {
+fn code_is_c() {
     if !has_compiler() {
         return;
     }
@@ -209,18 +209,152 @@ fn calculates_and_survives_bad_arithmetic() {
              "items": [{"name": "P", "value": 0}, {"name": "N", "value": 2}]}
         ],
         "states": [{"id": "S", "during":
-            "y = clamp(x * gain, -10, 10); i = int(x / 0.0); r = 7 % 0 + 7 / 2 + max(1, 2);\
-             if x > 0 { gear = \"P\" } else { gear = \"N\" }"}]
+            "double wanted = x * gain; /* C99 */\n\
+             y = fmin(fmax(wanted, -10), 10);\n\
+             for (int k = 0; k < 3; k++) r += k;\n\
+             if (x > 0) { gear = gear_P; } else { gear = gear_N; return; }\n\
+             i = (int)floor(x) % 2 // the last line needs no end"}]
     }));
     assert_eq!((m.get("i"), m.text("gear")), (Value::Int(7), "N".into()));
     m.set("x", Value::Int(3));
     m.step();
     assert_eq!(m.get("y"), Value::Float(7.5));
-    assert_eq!(m.get("r"), Value::Int(5));
-    assert_eq!(m.text("gear"), "P");
-    m.set("x", Value::Float(f64::NAN));
+    assert_eq!(m.get("r"), Value::Int(3));
+    assert_eq!((m.get("i"), m.text("gear")), (Value::Int(1), "P".into()));
+    // What was assigned before a `return` stays.
+    m.set("x", Value::Int(-4));
     m.step();
-    assert_eq!(m.get("i"), Value::Int(0));
+    assert_eq!(
+        (m.get("y"), m.get("r")),
+        (Value::Float(-10.0), Value::Int(6))
+    );
+    assert_eq!((m.get("i"), m.text("gear")), (Value::Int(1), "N".into()));
+}
+
+#[test]
+fn the_compiler_checks_the_code() {
+    if !has_compiler() {
+        return;
+    }
+    let found = |guard: &str, action: &str| {
+        let chart = json!({
+            "name": "Lamp", "step": 0.01, "initial": "Off",
+            "variables": [
+                {"name": "Cmd.On", "causality": "input", "type": "Boolean"},
+                {"name": "level", "causality": "output", "type": "Float64"},
+                {"name": "count", "type": "Int32"},
+                {"name": "limit", "causality": "parameter", "type": "Float64"},
+                {"name": "mode", "type": "Enumeration", "items": [{"name": "Eco", "value": 1}]}
+            ],
+            "states": [{"id": "Off"}, {"id": "On", "entry": action}],
+            "transitions": [{"from": "Off", "to": "On", "guard": guard}]
+        });
+        check(&Chart::parse(&chart.to_string()).unwrap()).unwrap()
+    };
+    for (guard, action) in [
+        ("", ""),
+        (
+            "Cmd.On && level < 3.5 || count >= 2",
+            "level = count; count += 1",
+        ),
+        (
+            "mode == mode_Eco && time() > 1",
+            "if (active(Off)) { mode = mode_Eco; }",
+        ),
+        (
+            "held(level >= 10, 1.0) || rising(held(!Cmd.On, limit))",
+            "int unused = 1;",
+        ),
+        ("after(0.5) && elapsed() < limit // why", "/* nothing */"),
+    ] {
+        assert_eq!(found(guard, action), [], "{guard} {action}");
+    }
+    for (guard, action, named) in [
+        ("Cmd.Onn", "", "Onn"),
+        ("Cmd.On &&", "", ""),
+        ("(Cmd.On", "", ""),
+        ("active(Nope)", "", "Nope"),
+        ("mode == \"Eco\"", "", ""),
+        ("level = 3", "", ""),
+        ("", "Cmd.On = true;", "On"),
+        ("", "limit = 1;", "limit"),
+        ("", "count = 1.5;", ""),
+        ("", "count == 1;", ""),
+        ("", "nothing();", "nothing"),
+        ("", "if (Cmd.On) { level = 1;", ""),
+    ] {
+        let found = found(guard, action);
+        let place = if action.is_empty() { "guard" } else { "entry" };
+        assert_eq!(found.len(), 1, "{guard} {action}: {found:?}");
+        assert_eq!(found[0].field, place, "{found:?}");
+        assert!(found[0].message.contains(named), "{found:?}");
+    }
+}
+
+#[test]
+fn conditions_are_held_and_rise() {
+    if !has_compiler() {
+        return;
+    }
+    let mut m = Model::new(json!({
+        "name": "Watch", "step": 0.1, "initial": "Off",
+        "variables": [
+            {"name": "on", "causality": "input", "type": "Boolean", "start": true},
+            {"name": "x", "causality": "input", "type": "Float64"},
+            {"name": "limit", "causality": "parameter", "type": "Float64", "start": 0.3},
+            {"name": "rises", "causality": "output", "type": "Int32"},
+            {"name": "falls", "causality": "output", "type": "Int32"},
+            {"name": "late", "causality": "output", "type": "Int32"},
+            {"name": "waiting", "causality": "output", "type": "Boolean", "start": true}
+        ],
+        "states": [
+            {"id": "Off", "parallel": true},
+            {"id": "Count", "parent": "Off", "during": "
+                if (rising(on)) rises++;
+                if (rising(!on)) falls++;
+                if (rising(held(on, limit))) late++;"},
+            {"id": "Wait", "parent": "Off", "initial": "W1"},
+            {"id": "W1", "parent": "Wait"},
+            {"id": "W2", "parent": "Wait", "entry": "waiting = false;"},
+            {"id": "Pressed"}
+        ],
+        "transitions": [
+            {"from": "W1", "to": "W2", "guard": "x > 5"},
+            // Not active until then: the time counts all the same.
+            {"from": "W2", "to": "Pressed", "guard": "held(x > 1, 0.3)"}
+        ]
+    }));
+    let mut run = |on: bool| {
+        m.set("on", Value::Bool(on));
+        m.step();
+        ["rises", "falls", "late"].map(|n| m.text(n)).join(" ")
+    };
+    // True from the start on: held, but it did not rise.
+    assert_eq!(
+        [true; 4].map(&mut run).join(", "),
+        "0 0 0, 0 0 0, 0 0 0, 0 0 1"
+    );
+    assert_eq!(run(false), "0 1 1");
+    // A break starts the time again.
+    assert_eq!([true; 3].map(&mut run).join(", "), "1 1 1, 1 1 1, 1 1 1");
+    assert_eq!(run(false), "1 2 1");
+    assert_eq!(
+        [true; 4].map(&mut run).join(", "),
+        "2 2 1, 2 2 1, 2 2 1, 2 2 2"
+    );
+
+    m.set("x", Value::Float(2.0));
+    for _ in 0..5 {
+        m.step();
+    }
+    assert_eq!(
+        (m.text("state"), m.text("waiting")),
+        ("Off".into(), "true".into())
+    );
+    m.set("x", Value::Float(6.0));
+    m.step();
+    assert_eq!(m.text("waiting"), "false");
+    assert_eq!(m.step().text("state"), "Pressed");
 }
 
 const NETWORK: &str = r#"VERSION ""
@@ -257,7 +391,7 @@ fn write_system(dir: &Path, bus: &str) {
         ],
         "states": [{"id": "S", "during":
             "Request.Level = press; Request.tx_enable = !cut;\
-             if press > 50 { Request.Mode = \"Boost\" } else { Request.Mode = \"Normal\" }"}]
+             Request.Mode = press > 50 ? Request_Mode_Boost : Request_Mode_Normal;"}]
     });
     let brake = json!({
         "name": "Brake", "step": 0.01, "initial": "Idle",
@@ -269,8 +403,8 @@ fn write_system(dir: &Path, bus: &str) {
             {"name": "Request.rx_age", "causality": "input", "type": "Float64"},
             {"name": "Status.Active", "causality": "output", "type": "Boolean"}
         ],
-        "states": [{"id": "Idle", "entry": "Status.Active = false"},
-                   {"id": "Braking", "entry": "Status.Active = true"}, {"id": "Lost"}],
+        "states": [{"id": "Idle", "entry": "Status.Active = false;"},
+                   {"id": "Braking", "entry": "Status.Active = true;"}, {"id": "Lost"}],
         "transitions": [
             {"from": "Idle", "to": "Braking", "guard": "Request.Level > 10"},
             {"from": "Braking", "to": "Lost", "guard": "Request.rx_age > 0.1"},
@@ -474,7 +608,7 @@ fn explains_bad_systems() {
         ("none.fmu", "no such FMU"),
         ("bad.fmu", "not an FMU"),
         ("none.chart.json", "cannot read"),
-        ("c.chart.json", "state \"A\", entry: unknown variable x"),
+        ("c.chart.json", "state \"A\", entry: "),
     ] {
         let e = open(json!({"ecus": {"E": {"model": model}}}));
         assert!(e.contains("ECU E") && e.contains(expected), "{e}");

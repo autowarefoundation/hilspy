@@ -261,21 +261,26 @@ fn TransitionFields(i: usize) -> impl IntoView {
 fn CodeHelp() -> impl IntoView {
     view! {
         <details class="help">
-            <summary>"Expressions"</summary>
+            <summary>"Code"</summary>
             <p>
-                <code>"Message.Signal"</code>" and the chart's variables; "
-                <code>"&& || ! == != < <= > >= + - * / %"</code>"; "
-                <code>"if a { x } else { y }"</code>"; an enumeration's value is a string: "
-                <code>"mode == \"Drive\""</code>
+                "A guard is an expression in C, an action statements in C: "
+                <code>"speed > 5.0 && !broken"</code>", "
+                <code>"n += 1; if (n > 3) { … }"</code>", with "<code>"<math.h>"</code>
+                " ("<code>"fmin fmax fabs"</code>", …)"
+            </p>
+            <p>
+                <code>"Message.Signal"</code>" and the chart's variables are variables of C; an \
+                 enumeration's values are constants: "
+                <code>"State.Mode == State_Mode_Drive"</code>
             </p>
             <p>
                 <code>"after(0.5)"</code>" half a second after the state was entered · "
-                <code>"elapsed()"</code>" that time · "<code>"active(State)"</code>" · "
-                <code>"min max clamp abs sqrt sin cos tan atan atan2 pow exp log floor ceil round \
-                       int float"</code>
+                <code>"elapsed()"</code>" that time · "<code>"time()"</code>" since the start · "
+                <code>"active(State)"</code>
             </p>
             <p>
-                "Actions: "<code>"x = 1.0; n += 1; if a { … } else { … }"</code>
+                <code>"held(brake >= 10.0, 1.0)"</code>" it has been true for a second · "
+                <code>"rising(button)"</code>" it has just become true"
             </p>
             <p>
                 <code>"Message.rx_age"</code>" (an input) seconds since the message came · "

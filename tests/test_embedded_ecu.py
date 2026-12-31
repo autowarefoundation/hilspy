@@ -196,13 +196,13 @@ def compare_with_chart(
     program(ecus, body)
     (source, target) = (v["name"] for v in variables)
     if variables[1]["type"] == "Int32":
-        source = f"int({source})"
+        source = f"(int){source}"
     chart = {
         "name": "Copy",
         "step": 0.01,
         "initial": "On",
         "variables": variables,
-        "states": [{"id": "On", "during": f"{target} = {source}"}],
+        "states": [{"id": "On", "during": f"{target} = {source};"}],
     }
     (ecus / "copy.chart.json").write_text(json.dumps(chart))
     edit(

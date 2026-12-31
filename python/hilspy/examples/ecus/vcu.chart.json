@@ -91,7 +91,7 @@
       "y": 130,
       "w": 150,
       "h": 80,
-      "entry": "VehicleState.Mode = \"Off\"; acceleration = 0.0"
+      "entry": "VehicleState.Mode = VehicleState_Mode_Off; acceleration = 0.0;"
     },
     {
       "id": "On",
@@ -100,7 +100,7 @@
       "w": 640,
       "h": 350,
       "initial": "Standby",
-      "during": "acceleration -= BrakeState.Pressure * 0.6;\nVehicleState.Speed = clamp(VehicleState.Speed + acceleration * 0.01, 0.0, 250.0)"
+      "during": "acceleration -= BrakeState.Pressure * 0.6;\nVehicleState.Speed = fmin(fmax(VehicleState.Speed + acceleration * 0.01, 0.0), 250.0);"
     },
     {
       "id": "Standby",
@@ -109,8 +109,8 @@
       "w": 190,
       "h": 90,
       "parent": "On",
-      "entry": "VehicleState.Mode = \"Standby\"; acceleration = 0.0",
-      "during": "acceleration = -2.0"
+      "entry": "VehicleState.Mode = VehicleState_Mode_Standby; acceleration = 0.0;",
+      "during": "acceleration = -2.0;"
     },
     {
       "id": "Drive",
@@ -119,8 +119,8 @@
       "w": 200,
       "h": 90,
       "parent": "On",
-      "entry": "VehicleState.Mode = \"Drive\"",
-      "during": "acceleration = clamp(DriveRequest.TargetSpeed - VehicleState.Speed, -8.0, max_acceleration)"
+      "entry": "VehicleState.Mode = VehicleState_Mode_Drive;",
+      "during": "acceleration = fmin(fmax(DriveRequest.TargetSpeed - VehicleState.Speed, -8.0), max_acceleration);"
     },
     {
       "id": "SafeStop",
@@ -129,8 +129,8 @@
       "w": 200,
       "h": 80,
       "parent": "On",
-      "entry": "VehicleState.Mode = \"SafeStop\"",
-      "during": "acceleration = -20.0"
+      "entry": "VehicleState.Mode = VehicleState_Mode_SafeStop;",
+      "during": "acceleration = -20.0;"
     }
   ],
   "transitions": [

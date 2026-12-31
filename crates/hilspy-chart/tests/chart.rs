@@ -1,4 +1,4 @@
-use hilspy_chart::{parse_event, Chart, System};
+use hilspy_chart::{diagnostics, parse_event, Chart, System};
 use serde_json::json;
 
 fn chart(v: serde_json::Value) -> Chart {
@@ -21,69 +21,101 @@ fn lamp(guard: &str, action: &str) -> Chart {
     }))
 }
 
-/// The messages of what is wrong with a guard or an action.
-fn problems(guard: &str, action: &str) -> Vec<String> {
-    let c = lamp(guard, action);
-    c.check().iter().map(|p| p.describe(&c)).collect()
+#[test]
+fn code_is_c_with_the_variables_of_the_chart() {
+    let source = |guard: &str, action: &str| {
+        let files = lamp(guard, action).sources().unwrap();
+        let file = files.into_iter().find(|f| f.path == "sources/chart.c");
+        file.unwrap().text
+    };
+    let c = source("Cmd.On && rising(level > 1)", "level = 1;");
+    for expected in [
+        "struct h_Cmd { const bool On; };",
+        "enum { mode_Eco = 1 };",
+        "const struct h_Cmd Cmd = {.On = h_m->v0};",
+        // As it is written, and named for the compiler's messages.
+        "#line 1 \"chart-code/transition/0/guard\"\nCmd.On && rising(level > 1)\n",
+        "    h_m->v1 = level;",
+        // Watched whichever state is active.
+        "static void chart_watch(Model *m) {\n    (void)m;\n    (void)transition_0_guard(m);",
+    ] {
+        assert!(c.contains(expected), "{expected} in {c}");
+    }
+    // Only what is used, and nothing where there is no code.
+    let c = source("", "count++;");
+    assert!(!c.contains("Cmd = {") && !c.contains("transition_0_guard"));
 }
 
 #[test]
-fn accepts_the_language() {
-    for guard in [
-        "",
-        "Cmd.On",
-        "!Cmd.On && level < 3.5 || count >= 2",
-        "after(0.5) && elapsed() < limit",
-        r#"mode == "Max" && "Eco" != mode"#,
-        "active(Off) && min(count, 3) == 3 && abs(level) > 0.1",
-        "if Cmd.On { count > 1 } else { false }",
-        "count % 2 == 0 && count / 0 == 0",
-    ] {
-        assert_eq!(problems(guard, ""), Vec::<String>::new(), "{guard}");
-    }
-    for action in [
-        "level = 1",
-        "level += 0.5; count = int(level * 2.0);",
-        r#"if count > 3 { mode = "Eco"; } else if Cmd.On { count = 0 } else { level = 2 * limit }"#,
-        "level = clamp(level, 0, 100); count = -count + 1",
-    ] {
-        assert_eq!(problems("", action), Vec::<String>::new(), "{action}");
-    }
+fn enumerations_are_constants() {
+    let c = chart(json!({
+        "name": "E", "step": 1, "initial": "A", "states": [{"id": "A"}],
+        "variables": [
+            {"name": "M.Gear", "type": "Enumeration", "items": [
+                {"name": "D", "value": 1}, {"name": "< 5", "value": 2}, {"name": "> 5", "value": -3}]},
+            {"name": "M_Gear", "type": "Enumeration", "items": [{"name": "D", "value": 1}]},
+            {"name": "M"}
+        ]
+    }));
+    let names = hilspy_chart::constants(&c.variables[0]);
+    assert_eq!(names, ["M_Gear_D", "M_Gear___5_2", "M_Gear___5_m3"]);
+    let found: Vec<_> = c.check().iter().map(|p| p.describe(&c)).collect();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].contains("M is a variable"), "{found:?}");
+    assert!(found[1].contains("two things called M_Gear_D"), "{found:?}");
 }
 
 #[test]
-fn explains_what_is_wrong() {
-    for (guard, action, expected) in [
-        ("Cmd.Onn", "", "unknown variable Cmd.Onn"),
-        ("level", "", "a condition is a boolean"),
-        ("level = 3", "", "not supported"),
-        ("Cmd.On &&", "", "syntax error"),
-        ("mode == \"Low\"", "", "not one of Eco, Max"),
-        ("system(1)", "", "unknown function system()"),
-        ("active(Nope)", "", "unknown state Nope"),
-        ("\"a\" == \"a\"", "", "cannot compare"),
-        ("", "Cmd.On = true", "is an input"),
-        ("", "limit = 1", "unchangeable parameter"),
-        ("", "count = 1.5", "round the value"),
-        ("", "level", "assignments"),
-        ("", "let x = 1;", "only"),
-        ("", "level = true", "cannot hold a boolean"),
-        ("", "std::process::exit(1)", "assignments"),
-        (&"(".repeat(5000), "", "too long or too deeply nested"),
-    ] {
-        let found = problems(guard, action);
-        assert!(
-            found.len() == 1 && found[0].contains(expected),
-            "{guard} {action}: {found:?}"
-        );
-    }
+fn reads_what_compilers_say() {
+    let found = diagnostics(
+        "chart-code/state/2/during: In function 'state_2_during':\n\
+         chart-code/state/2/during:3:10: error: 'nope' undeclared (first use in this function)\n\
+         chart-code/state/2/during:4:1: error: another\n\
+         chart-code/transition/0/guard:1:7: note: declared here\n\
+         chart-code/transition/0/guard:1:7: warning: '&&' within '||' [-Wlogical-op-parentheses]\n\
+         chart-code/transition/1/guard:1:7: warning: an error to come [-Wfloat-conversion]\n\
+         D:\\work\\chart-code\\state\\0\\exit(1): error C2065: 'x': undeclared identifier\n\
+         chart-code/state/1/entry:1:7: error: use of undeclared identifier 'h_state_Nope'\n\
+         sources/chart.c:1:7: warning: ours [-Wunused]\n\
+         sources/chart.c:9:7: error: 'h_state_No' undeclared\n\
+         sources/chart.c:9:7: note: in definition of macro 'active'\n\
+         chart-code/state/3/exit:2:7: note: in expansion of macro 'active'\n",
+    );
+    let found: Vec<_> = found
+        .iter()
+        .map(|p| (p.kind, p.index, p.field, p.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "state",
+                2,
+                "during",
+                "line 3: 'nope' undeclared (first use in this function)"
+            ),
+            ("transition", 1, "guard", "an error to come"),
+            ("state", 0, "exit", "'x': undeclared identifier"),
+            (
+                "state",
+                1,
+                "entry",
+                "use of undeclared identifier the state 'Nope'"
+            ),
+            ("state", 3, "exit", "line 2: the state 'No' undeclared"),
+        ]
+    );
+    // A page gets them as JSON.
+    let p = serde_json::json!({"kind": "state", "index": 1, "field": "exit", "message": "m"});
+    let again: hilspy_chart::Problem = serde_json::from_value(p.clone()).unwrap();
+    assert_eq!(serde_json::to_value(again).unwrap(), p);
 }
 
 #[test]
 fn checks_names_and_nesting() {
     let c = chart(json!({
         "name": "a b", "step": 0,
-        "variables": [{"name": "type"}, {"name": "state"}, {"name": "x"}, {"name": "x"},
+        "variables": [{"name": "double"}, {"name": "state"}, {"name": "x"}, {"name": "x"},
                       {"name": "*/ evil"}],
         "states": [{"id": "A", "parent": "B"}, {"id": "B", "parent": "A"}, {"id": "C"},
                    {"id": "C", "parent": "Nowhere"}]
@@ -124,7 +156,7 @@ fn checks_names_and_nesting() {
 
 #[test]
 fn writes_descriptions_and_escapes_text() {
-    let mut c = lamp("Cmd.On && mode != \"Max\"", "");
+    let mut c = lamp("Cmd.On && strlen(\"Max\")", "");
     c.description = "a <b> & \"c\"\n */".into();
     let files = c.sources().unwrap();
     let text = |path: &str| &files.iter().find(|f| f.path == path).unwrap().text;
@@ -133,7 +165,7 @@ fn writes_descriptions_and_escapes_text() {
     assert!(xml.contains("<Category name=\"logEvents\""));
     assert!(xml.contains("name=\"Cmd.On\" valueReference=\"1\" causality=\"input\""));
     let source = text("sources/chart.c");
-    assert!(source.contains(r#"h_event(m, "transition 0: Off -> On [Cmd.On && mode != \"Max\"]")"#));
+    assert!(source.contains(r#"h_event(m, "transition 0: Off -> On [Cmd.On && strlen(\"Max\")]")"#));
     // The chart can be edited again.
     let again = Chart::parse(text(hilspy_chart::CHART_ENTRY)).unwrap();
     assert_eq!(again.description, c.description);

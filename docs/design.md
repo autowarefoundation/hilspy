@@ -329,10 +329,20 @@ of its own.
   (`ecu.overrun`). An ECU whose FMU fails stops, the others go on.
 * **Clock**: `Transport::start(clock)` (a default no-op) gives a transport
   the channel's clock before its first use.
-* **Charts** (`hilspy-chart`): expressions are parsed by `syn` as Rust
-  expressions of a small subset, typed, and translated to C.
-  `Chart::check()` lists every problem with the state, transition or variable
-  and the field it is in. Order in one step, from the outermost
+* **Charts** (`hilspy-chart`): states and transitions are ours, the code in
+  them is C, not a language of our own. Each guard or action becomes the body
+  of a C function (`code.rs`) with the chart's variables as local variables,
+  written back at its end: so `const` protects inputs, a guard changes
+  nothing, and names need no translation. `after()`, `active()`, `held()` ...
+  are macros. `Chart::check()` lists what is wrong with the chart itself;
+  the C compiler checks the code. `#line` makes it name the state or
+  transition and the field, and `diagnostics()` reads its messages (GCC,
+  Clang, MSVC); of its warnings, those about the chart's code count. The
+  studio's page asks the server for that (`/api/check`).
+  `held()` and `rising()` keep a record for each place they are written at
+  (`__COUNTER__`); guards that use them are evaluated at the start of every
+  run (`chart_watch`), as a guard is not reached in every run.
+  Order in one step, from the outermost
   active state inwards: the first transition of a state whose guard holds is
   taken, and nothing inside runs; a state that stays runs its `during`, then
   the states inside it.
