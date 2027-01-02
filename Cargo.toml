@@ -6,7 +6,7 @@ members = ["crates/hilspy-chart", "crates/hilspy-core", "crates/hilspy-python"]
 exclude = ["studio", "web"]
 
 [workspace.package]
-version = "0.24.1"
+version = "0.25.0"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
