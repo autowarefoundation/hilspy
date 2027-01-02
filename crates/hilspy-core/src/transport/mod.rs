@@ -22,6 +22,7 @@ mod can_log;
 mod can_socket;
 mod file;
 mod mem;
+#[cfg(not(target_family = "wasm"))]
 mod serial;
 mod tcp;
 mod udp;
@@ -83,6 +84,7 @@ fn registry() -> &'static RwLock<HashMap<String, Factory>> {
             "udp".into(),
             Arc::new(|e| Ok(Arc::new(udp::Udp::open(e)?) as Arc<dyn Transport>)),
         );
+        #[cfg(not(target_family = "wasm"))]
         m.insert(
             "serial".into(),
             Arc::new(|e| Ok(Arc::new(serial::Serial::open(e)?) as Arc<dyn Transport>)),

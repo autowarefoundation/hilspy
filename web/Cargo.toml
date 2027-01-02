@@ -1,0 +1,28 @@
+[package]
+name = "hilspy-web"
+description = "hilspy's core for a page without a server: virtual ECUs built, run and fuzzed in the browser"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace, as studio/: built for wasm32-wasip1 (tools/build_pages.py).
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hilspy-chart = { path = "../crates/hilspy-chart" }
+hilspy-core = { path = "../crates/hilspy-core", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tempfile = "3"
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

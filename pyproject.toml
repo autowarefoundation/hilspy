@@ -26,6 +26,8 @@ classifiers = [
 [project.optional-dependencies]
 # A C compiler for the state charts of ecu://, for machines without one.
 ecu = ["ziglang>=0.13"]
+# python -m hilspy.agent: a coding agent on the page of hilspy.studio.
+agent = ["websockets>=13"]
 
 [project.urls]
 Repository = "https://github.com/autowarefoundation/hilspy"
@@ -43,12 +45,15 @@ dev = [
     "pynmeagps>=1.1.7",
     "pyubx2>=1.3.8",
     "pyrtcm>=1.2.0",
+    "websockets>=13",
 ]
 # tools/setup_host.py: v4l2loopback cameras for v4l2://, vcan for can://.
 setup = [
     "ansible-runner>=2.4",
     "ansible-core>=2.15",
 ]
+# tools/build_pages.py: zig compiles C to WebAssembly.
+pages = ["ziglang==0.17.1"]
 
 [tool.maturin]
 manifest-path = "crates/hilspy-python/Cargo.toml"

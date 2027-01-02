@@ -10,6 +10,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 /studio/target/
+/web/target/
 # Built by tools/build_studio.py
 /python/hilspy/studio/static/studio.js
 /python/hilspy/studio/static/studio_bg.wasm

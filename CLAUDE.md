@@ -3,7 +3,8 @@
 HILS I/O library: a Rust core (`crates/hilspy-core`) with a thin PyO3 layer
 (`crates/hilspy-python`, module `hilspy._hilspy`) and a Python package
 (`python/hilspy`). State charts (virtual ECUs) are `crates/hilspy-chart`, their
-WebAssembly editor `studio/` (served by `python/hilspy/studio`). Intended to be embedded in a scenario library
+WebAssembly editor `studio/` (served by `python/hilspy/studio`, or without a
+server by `web/` on GitHub Pages). Intended to be embedded in a scenario library
 (`autoware_carla_scenario`). Design: `docs/design.md`.
 
 ## Commands
@@ -21,6 +22,9 @@ HILSPY_TEST_V4L2=/dev/video10 uv run pytest tests/test_v4l2.py   # CI job `v4l2`
 uv run tools/build_studio.py               # studio/ -> python/hilspy/studio/static (wasm; not committed)
 (cd studio && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 HILSPY_TEST_BROWSER=chromium uv run --with playwright pytest tests/test_studio_page.py   # CI job `studio`
+uv run --group pages tools/build_pages.py  # the studio without a server -> build/pages
+(cd web && cargo fmt --check)              # its Rust builds for wasm32-wasip1 only (build_pages.py)
+HILSPY_TEST_PAGES=build/pages HILSPY_TEST_BROWSER=chromium uv run --with playwright pytest tests/test_pages.py   # CI job `pages`
 docker build -t hilspy-dashboard dashboard   # Prometheus + Perses image (CI job `dashboard`)
 uv run tools/setup_host.py --dashboard --no-v4l2   # docker pull the image of this version
 ```
@@ -75,6 +79,14 @@ uv run tools/setup_host.py --dashboard --no-v4l2   # docker pull the image of th
   `wasm-bindgen` is pinned to the CLI that `tools/build_studio.py` installs.
   The studio's server stays on the loopback interface with its `Host` /
   `Origin` checks: it runs native code on request.
+- `web/` is the studio on GitHub Pages, without a server: `backend.js` answers
+  what `python/hilspy/studio/_server.py` answers, so change both together.
+  `hilspy-core` must build for `wasm32-wasip1`: native code and its crates
+  stay behind `cfg(not(target_family = "wasm"))` (`ecu/*/native.rs`), with what
+  a browser has in `web.rs`. Nothing that is fetched may be unpinned.
+- MCP (`python/hilspy/agent.py`) only relays; its tools run in the page
+  (`studio/src/agent.rs`). A tool is added to both. Keep the protocol that of
+  autoware_carla_scenario's `editor_bridge`, and its token and `Origin` checks.
 - LiDAR sensors are data, not code: a model is a profile in
   `crates/hilspy-core/lidar/profiles/*.txtpb` (schema `lidar_profile.proto`).
   After editing either, run `cargo run -p hilspy-core --example lidar_profiles`

@@ -1,0 +1,37 @@
+name: Deploy Pages
+
+# hilspy studio without a server, to GitHub Pages: after a release, or by hand
+# from the branch chosen there. Needs Settings -> Pages -> Source: GitHub
+# Actions.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build
+        required: true
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    uses: ./.github/workflows/pages.yml
+    with:
+      ref: ${{ inputs.ref }}
+
+  deploy:
+    needs: page
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

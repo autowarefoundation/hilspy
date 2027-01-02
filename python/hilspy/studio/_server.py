@@ -142,6 +142,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/replay":
             self._json(project.replay(str(body["ecu"]), body["difference"]))
             return
+        if path == "/api/explore":
+            self._json(project.explore(body["chart"], dict(body.get("search", {}))))
+            return
+        if path == "/api/replay_chart":
+            self._json(project.replay_chart(body["chart"], body["report"]))
+            return
+        if path == "/api/simulate":
+            trace = project.simulate(list(body.get("inputs", [])), float(body["until"]))
+            self._json({"trace": trace})
+            return
         if path == "/api/save":
             project.save(body["system"], body["charts"])
         elif path == "/api/network":

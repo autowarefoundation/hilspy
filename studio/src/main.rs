@@ -3,6 +3,7 @@
 //! the same code (`hilspy-chart`) that builds them into FMUs, the C in them by
 //! the server's compiler.
 
+mod agent;
 mod api;
 mod canvas;
 mod geometry;
@@ -16,7 +17,7 @@ use hilspy_chart::{Chart, Ecu, State, CHART_SUFFIX};
 use leptos::ev;
 use leptos::prelude::*;
 use serde_json::json;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
 
 use canvas::{remove_selected, Editor, MiniChart};
@@ -31,7 +32,11 @@ fn main() {
 #[component]
 fn App() -> impl IntoView {
     let store = Store::new();
+    let agent = agent::Link::new(store);
     provide_context(store);
+    provide_context(agent);
+    agent.restore();
+    api::watch_loading(move |part| store.loading.set((part < 1.0).then_some(part)));
     let online = RwSignal::new(true);
     spawn_local(store.load());
     api::listen(
@@ -82,6 +87,13 @@ fn App() -> impl IntoView {
         <Show when=move || !online.get()>
             <p class="banner">"No connection to hilspy.studio: is it still running?"</p>
         </Show>
+        {move || store.loading.get().map(|part| view! {
+            <p class="loading" role="status">
+                "Getting the C compiler, for the first time only…"
+                <progress max="1" value=part.to_string()></progress>
+            </p>
+        })}
+        <agent::Dialog/>
         <div class="body">
             <Ecus/>
             <main>
@@ -172,7 +184,9 @@ fn Header() -> impl IntoView {
                 disabled=move || store.history.get().0 == 0>"↶"</button>
             <button title="Redo (Ctrl+Shift+Z)" on:click=move |_| store.redo()
                 disabled=move || store.history.get().1 == 0>"↷"</button>
+            <Files/>
             <span class="space"></span>
+            <agent::Button/>
             <button class="primary" on:click=run>
                 {move || match (running(), paused()) {
                     (false, _) => "▶ Run",
@@ -212,6 +226,70 @@ fn Header() -> impl IntoView {
             </Show>
         </header>
     }
+}
+
+/// The project as files of the computer, in a page without a server.
+#[component]
+fn Files() -> impl IntoView {
+    let store = store::store();
+    /// Take what `change` put in the place of the project.
+    async fn other(
+        store: Store,
+        change: impl std::future::Future<Output = Result<JsValue, JsValue>>,
+    ) {
+        match change.await {
+            Ok(changed) if changed.is_truthy() => store.load_other().await,
+            Ok(_) => {}
+            Err(e) => store.fail(api::text_of(&e)),
+        }
+    }
+    let open = move |e: web_sys::Event| {
+        let input = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok());
+        let Some((input, b)) = input.zip(api::backend()) else {
+            return;
+        };
+        spawn_local(async move {
+            // Files may go to those of the project: as it is now.
+            if let (Some(files), Ok(())) = (input.files(), store.saved().await) {
+                other(store, b.open(&files)).await;
+            }
+            // The same can be chosen again.
+            input.set_value("");
+        });
+    };
+    let download = move |_| {
+        spawn_local(async move {
+            let Some(b) = api::backend() else { return };
+            if store.saved().await.is_ok() {
+                if let Err(e) = api::download_project(b, "ecus.zip").await {
+                    store.fail(e);
+                }
+            }
+        });
+    };
+    let begin = move |example: bool| {
+        spawn_local(async move {
+            let Some(b) = api::backend() else { return };
+            if example {
+                other(store, b.example()).await;
+            } else {
+                other(store, b.empty()).await;
+            }
+        });
+    };
+    api::backend().map(|_| view! {
+        <label class="button" title="A .zip of a project, or its files: system.json, *.chart.json, *.dbc, … \
+            Without a system file they are added to the project.">
+            "Open…"
+            <input class="project" type="file" multiple accept=".zip,.json,.dbc,.xml,.fmu" on:change=open/>
+        </label>
+        <button title="The project as a .zip, for python -m hilspy.studio and ecu://"
+            on:click=download>"Download"</button>
+        <button title="A project without ECUs" on:click=move |_| begin(false)>"New"</button>
+        <button title="The project this page begins with" on:click=move |_| begin(true)>"Example"</button>
+    })
 }
 
 /// The states an ECU is in now.

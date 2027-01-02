@@ -23,8 +23,10 @@ HISTORY = 400_000
 #: Seconds between two advances of the simulation.
 TICK = 0.02
 MAX_SPEED = 20.0
-#: Seconds that a search for differences may take.
+#: Seconds that a search for differences or transitions may take.
 MAX_SEARCH = 600.0
+#: Simulated seconds of `Project.simulate`.
+MAX_SIMULATION = 600.0
 
 
 def _write(path: Path, text: str) -> None:
@@ -85,6 +87,7 @@ class Project:
         for name, bus in system.get("buses", {}).items():
             networks[name] = self.network(bus)
         return {
+            "version": hilspy.__version__,
             "path": str(self.path),
             "system": system,
             "charts": charts,
@@ -140,6 +143,49 @@ class Project:
             if "error" in result:
                 raise ValueError(result["error"])
             return {"trace": trace.read_text(encoding="utf-8"), "failed": result["failed"]}
+
+    def _chart_report(self, chart: Any, text: str, replay: bool) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / f"chart{_CHART_SUFFIX}"
+            path.write_text(json.dumps(chart), encoding="utf-8")
+            report = fuzz._run(path, text, replay=replay)
+        # Inputs that end the chart's code are a result.
+        if "error" in report and "inputs" not in report:
+            raise ValueError(report["error"])
+        return report
+
+    def explore(self, chart: Any, search: dict[str, Any]) -> dict[str, Any]:
+        """The report of a search for inputs that make each transition of a
+        chart happen (``python -m hilspy.fuzz``); of code that does not survive
+        it, the ``error`` and the ``inputs``."""
+        search = {"seconds": 10.0, "seed": 0, **search}
+        if not 0 < float(search["seconds"]) <= MAX_SEARCH or int(search["seed"]) < 0:
+            raise ValueError(f"a search takes above 0 and at most {MAX_SEARCH:g} seconds")
+        return self._chart_report(chart, json.dumps(search), False)
+
+    def replay_chart(self, chart: Any, report: Any) -> dict[str, Any]:
+        """What a chart does unlike a report of `explore` (``failed``)."""
+        return self._chart_report(chart, json.dumps(report), True)
+
+    def simulate(self, inputs: list[dict[str, Any]], until: float) -> str:
+        """The trace of the system from its start to `until`, as fast as it
+        goes, with ``inputs`` (``at``, ``ecu``, ``set``) on the way. What runs
+        stops: it would be on the same buses."""
+        if not 0 < until <= MAX_SIMULATION:
+            raise ValueError(f"a simulation takes above 0 and at most {MAX_SIMULATION:g} seconds")
+        self.stop()
+        clock = hilspy.Clock(0)
+        with hilspy.open(f"ecu://{self.path}", clock=clock) as channel:
+            for change in inputs:
+                clock.advance_to(float(change["at"]))
+                line = json.dumps({"name": str(change["ecu"]), "fields": change["set"]})
+                channel.send(hilspy.Message(data=line.encode()))
+            clock.advance_to(until)
+            lines = []
+            while (m := channel.recv(timeout=0)) is not None:
+                if m.data is not None:
+                    lines.append(m.data.decode())
+        return "".join(lines)
 
     def start(self, speed: float) -> None:
         with self._lock:

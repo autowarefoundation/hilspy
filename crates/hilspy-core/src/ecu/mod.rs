@@ -15,6 +15,8 @@ mod compare;
 mod engine;
 mod explore;
 mod fmu;
+#[cfg(target_family = "wasm")]
+mod host;
 mod model;
 mod network;
 mod process;
@@ -26,7 +28,9 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 
-pub use build::{build_fmu, check_chart, compiler, parse_chart, set_fallback_compiler};
+pub use build::{build_fmu, check_chart, parse_chart};
+#[cfg(not(target_family = "wasm"))]
+pub use build::{compiler, set_fallback_compiler};
 pub(crate) use engine::Ecus;
 pub use explore::{contrast, explore, replay, replay_contrast, Search};
 pub use hilspy_chart::{CHART_ENTRY, CHART_SUFFIX};

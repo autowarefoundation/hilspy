@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/hilspy-chart", "crates/hilspy-core", "crates/hilspy-python"]
-# The web editor: WebAssembly, with its own lock file (tools/build_studio.py).
-exclude = ["studio"]
+# WebAssembly, with lock files of their own: the web editor, and the core in a
+# page without a server (tools/build_studio.py, tools/build_pages.py).
+exclude = ["studio", "web"]
 
 [workspace.package]
 version = "0.24.1"
@@ -41,8 +42,8 @@ serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 # The fuzzer that looks for the inputs of a chart's transitions. 0.16 needs a
 # newer Rust than `rust-version`.
-libafl = { version = "0.15.4", default-features = false, features = ["std", "derive", "serdeany_autoreg"] }
-libafl_bolts = { version = "0.15.4", default-features = false, features = ["std", "derive", "serdeany_autoreg"] }
+libafl = { version = "0.15.4", default-features = false, features = ["derive", "serdeany_autoreg"] }
+libafl_bolts = { version = "0.15.4", default-features = false, features = ["derive", "serdeany_autoreg"] }
 # As fmi-rs: the coverage of an FMU that the fuzzer reads.
 libloading = "0.9"
 # v4l2:// (Linux): JPEG and PNG frames.

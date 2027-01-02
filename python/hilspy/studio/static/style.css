@@ -68,6 +68,15 @@ header .path { color: var(--quiet); margin-right: 6px; }
 header time { font-variant-numeric: tabular-nums; min-width: 74px; text-align: right; }
 .past { border-color: var(--warning); }
 .banner { margin: 0; padding: 6px 12px; background: var(--critical); color: #fff; }
+.loading { display: flex; gap: 10px; align-items: center; margin: 0; padding: 4px 12px;
+  background: var(--on); }
+.agent.connected { border-color: var(--good); }
+dialog { width: min(680px, 92vw); color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
+dialog h2 { margin: 0 0 8px; font-size: 15px; }
+dialog .row { display: flex; gap: 6px; align-items: start; margin: 8px 0; }
+dialog .row code { flex: 1; padding: 6px 8px; background: var(--raised); border-radius: 5px;
+  overflow-wrap: anywhere; user-select: all; }
 .notice {
   position: fixed;
   left: 50%;
@@ -287,6 +296,12 @@ td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   white-space: normal; font-weight: 600; }
 .differences ol { list-style: none; margin: 2px 0 0; padding: 0; color: var(--quiet); }
 .differences time { display: inline-block; min-width: 48px; font-variant-numeric: tabular-nums; }
+.findings { list-style: none; margin: 0; padding: 0 10px 8px; columns: 340px; }
+.findings > li { break-inside: avoid; padding: 5px 8px; border-left: 3px solid var(--good); margin-bottom: 4px; }
+.findings > li.bad { border-color: var(--critical); }
+.findings button { border: 0; padding: 0; background: none; font-weight: 600; }
+.findings ol { list-style: none; margin: 2px 0 0; padding: 0; color: var(--quiet); }
+.findings time { display: inline-block; min-width: 48px; font-variant-numeric: tabular-nums; }
 .legend { display: flex; gap: 16px; margin: 0; padding: 4px 10px 0; color: var(--quiet); }
 .legend span::before { content: ""; display: inline-block; width: 22px; margin-right: 6px;
   vertical-align: middle; border-top: 2px solid var(--c1); }

@@ -10,3 +10,10 @@ The FMI headers in crates/hilspy-chart/fmi3/ are those of the FMI standard
 (https://github.com/modelica/fmi-standard), licensed under the 2-Clause BSD
 License; the license is in each file. FMUs built from state charts contain
 code compiled with them.
+
+The page that tools/build_pages.py builds (GitHub Pages) also contains LLVM and
+clang (Apache License 2.0 with LLVM Exceptions, packaged by YoWASP), TinyCC
+(https://github.com/TinyCC/tinycc, GNU Lesser General Public License 2.1 or
+later), fflate (MIT) and browser_wasi_shim (MIT or Apache-2.0); none of them is
+in this repository or in the Python package. The page's licenses.txt has the
+details. FMUs built by that page contain the runtime of TinyCC (lib/).

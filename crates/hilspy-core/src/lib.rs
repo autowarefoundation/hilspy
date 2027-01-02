@@ -10,6 +10,12 @@
 //! The crate has no Python dependency; `hilspy-python` is a thin PyO3 layer
 //! over it.
 
+// In a browser (`web/`) much has no caller: sockets, processes, native FMUs.
+#![cfg_attr(
+    target_family = "wasm",
+    allow(dead_code, unused_imports, unused_variables)
+)]
+
 pub mod channel;
 pub mod clock;
 pub mod codec;

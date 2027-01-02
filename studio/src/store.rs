@@ -48,6 +48,7 @@ pub enum Panel {
     Log,
     Frames,
     Problems,
+    Fuzzing,
     Differences,
 }
 
@@ -92,10 +93,60 @@ pub struct Report {
     pub differences: Vec<Difference>,
 }
 
+/// When and with which inputs a transition happened.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Found {
+    pub at: f64,
+    pub inputs: Vec<Inputs>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Explored {
+    pub from: String,
+    pub to: String,
+    pub guard: String,
+    /// Whether the state it leaves was active at all.
+    #[serde(default)]
+    pub was_active: bool,
+    pub found: Option<Found>,
+}
+
+/// What a search in one chart found, a file of `python -m hilspy.fuzz
+/// --output`: its transitions, or how its code ends the program.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ChartReport {
+    #[serde(default)]
+    pub runs: u64,
+    #[serde(default)]
+    pub transitions: Vec<Explored>,
+    pub error: Option<String>,
+    #[serde(default)]
+    pub inputs: Vec<Inputs>,
+}
+
+/// What a chart does unlike a report.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Failed {
+    pub what: String,
+}
+
+/// The search in one chart that is on show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exploration {
+    pub model: String,
+    /// The report as it is, and as the page reads it.
+    pub report: Value,
+    pub read: ChartReport,
+    /// What a run of it again said.
+    pub failed: Option<Vec<Failed>>,
+}
+
 type Snapshot = (System, BTreeMap<String, Chart>);
 
 #[derive(Clone, Copy)]
 pub struct Store {
+    /// The version of hilspy the page is of.
+    pub hilspy: RwSignal<String>,
     pub path: RwSignal<String>,
     pub system: RwSignal<System>,
     /// By model file name.
@@ -127,10 +178,13 @@ pub struct Store {
 
     /// What a search found, as it is and as the page reads it.
     pub report: RwSignal<Option<(Value, Report)>>,
+    pub exploration: RwSignal<Option<Exploration>>,
     /// The difference of it that is on show.
     pub difference: RwSignal<Option<usize>>,
     /// What the server is doing, while it does.
     pub busy: RwSignal<Option<&'static str>>,
+    /// How much of the compiler is here, while it is fetched.
+    pub loading: RwSignal<Option<f64>>,
     pub panel: RwSignal<Panel>,
     pub signals_tab: RwSignal<bool>,
     pub notice: RwSignal<Option<String>>,
@@ -145,6 +199,7 @@ impl Store {
         let charts = RwSignal::new(BTreeMap::<String, Chart>::new());
         let code = RwSignal::new(BTreeMap::<String, (Chart, Vec<Problem>)>::new());
         Self {
+            hilspy: RwSignal::default(),
             path: RwSignal::default(),
             system: RwSignal::default(),
             charts,
@@ -180,8 +235,10 @@ impl Store {
             cursor: RwSignal::default(),
             log_file: RwSignal::default(),
             report: RwSignal::default(),
+            exploration: RwSignal::default(),
             difference: RwSignal::default(),
             busy: RwSignal::default(),
+            loading: RwSignal::default(),
             panel: RwSignal::new(Panel::Timeline),
             signals_tab: RwSignal::default(),
             notice: RwSignal::default(),
@@ -352,6 +409,7 @@ impl Store {
     pub async fn load(self) {
         #[derive(Deserialize)]
         struct Project {
+            version: String,
             path: String,
             system: Value,
             charts: BTreeMap<String, Value>,
@@ -362,6 +420,7 @@ impl Store {
             Ok(p) => p,
             Err(e) => return self.fail(e),
         };
+        self.hilspy.set(p.version);
         self.path.set(p.path);
         match System::parse(&p.system.to_string()) {
             Ok(s) => self.system.set(s),
@@ -382,6 +441,38 @@ impl Store {
         self.charts.set(charts);
         self.networks.set(p.networks);
         self.unreadable.set(unreadable);
+    }
+
+    /// Load what has taken the place of the project.
+    pub async fn load_other(self) {
+        if self.status.with_untracked(|s| s.running) {
+            self.command("/api/stop", json!({})).await;
+        }
+        self.select_ecu(None);
+        self.undo.set_value(Vec::new());
+        self.redo.set_value(Vec::new());
+        self.history.set((0, 0));
+        self.report.set(None);
+        self.exploration.set(None);
+        self.close_log();
+        self.load().await;
+        self.dirty.set(false);
+    }
+
+    /// Ask the server what a changed bus holds.
+    pub async fn look_up(self, name: String) {
+        let bus = self.system.with_untracked(|s| s.buses.get(&name).cloned());
+        let Some(bus) = bus else { return };
+        let answer = api::ask("/api/network", &json!({ "bus": bus })).await;
+        // Typed on meanwhile: a later answer comes.
+        let current = self
+            .system
+            .with_untracked(|s| s.buses.get(&name) == Some(&bus));
+        if let (Ok(answer), true) = (answer, current) {
+            self.networks.update(|n| {
+                n.insert(name, answer);
+            });
+        }
     }
 
     pub async fn save(self) -> bool {
@@ -556,19 +647,86 @@ impl Store {
         }
     }
 
-    /// Look for inputs with which `ecu` is not as its reference.
-    pub async fn search(self, ecu: String, seconds: f64, seed: u64) {
-        if self.dirty.get_untracked() && !self.save().await {
-            return;
+    /// Ask the server for what takes its time; one thing at a time.
+    pub async fn ask_long<T: serde::de::DeserializeOwned>(
+        self,
+        doing: &'static str,
+        path: &str,
+        body: &Value,
+    ) -> Result<T, String> {
+        if let Some(busy) = self.busy.get_untracked() {
+            return Err(format!("wait for what goes on: {busy}"));
         }
-        self.busy.set(Some("Searching…"));
-        let body = json!({"ecu": ecu, "seconds": seconds, "seed": seed});
-        let answer = api::ask("/api/fuzz", &body).await;
+        self.busy.set(Some(doing));
+        let answer = api::ask(path, body).await;
         self.busy.set(None);
-        match answer {
-            Ok(r) => self.take_report(r),
-            Err(e) => self.fail(e),
+        answer
+    }
+
+    /// Save what has changed; what is asked next is about the files.
+    pub async fn saved(self) -> Result<(), String> {
+        if self.dirty.get_untracked() && !self.save().await {
+            return Err("the project cannot be saved".into());
         }
+        Ok(())
+    }
+
+    /// Look for inputs with which `ecu` is not as its reference; the report.
+    pub async fn search(self, ecu: String, seconds: f64, seed: u64) -> Result<Value, String> {
+        self.saved().await?;
+        let body = json!({"ecu": ecu, "seconds": seconds, "seed": seed});
+        let report: Value = self.ask_long("Searching…", "/api/fuzz", &body).await?;
+        self.take_report(report.clone());
+        Ok(report)
+    }
+
+    fn chart_named(&self, model: &str) -> Result<Chart, String> {
+        let chart = self.charts.with_untracked(|c| c.get(model).cloned());
+        chart.ok_or_else(|| format!("there is no chart {model}"))
+    }
+
+    /// Look for inputs that make each transition of a chart happen.
+    pub async fn explore(self, model: String, search: Value) -> Result<Value, String> {
+        let chart = self.chart_named(&model)?;
+        let body = json!({"chart": chart, "search": search});
+        let report: Value = self.ask_long("Searching…", "/api/explore", &body).await?;
+        self.show_exploration(model, report.clone())?;
+        Ok(report)
+    }
+
+    /// Run the inputs of a report of `explore` again.
+    pub async fn replay_chart(self, model: String, report: Value) -> Result<Value, String> {
+        let chart = self.chart_named(&model)?;
+        let body = json!({"chart": chart, "report": report});
+        let doing = "Running it again…";
+        let answer: Value = self.ask_long(doing, "/api/replay_chart", &body).await?;
+        self.show_exploration(model, report)?;
+        // Or inputs, if the program did not survive them.
+        let failed = match answer["error"].as_str() {
+            Some(e) => vec![Failed { what: e.to_owned() }],
+            None => serde_json::from_value(answer["failed"].clone()).unwrap_or_default(),
+        };
+        self.exploration.update(|e| {
+            if let Some(e) = e {
+                e.failed = Some(failed);
+            }
+        });
+        Ok(answer)
+    }
+
+    /// Show a report of one chart.
+    pub fn show_exploration(&self, model: String, report: Value) -> Result<(), String> {
+        let read = serde_json::from_value::<ChartReport>(report.clone()).ok();
+        let read = read.filter(|r| r.error.is_some() || report["transitions"].is_array());
+        let read = read.ok_or("this is no report of a chart (python -m hilspy.fuzz)")?;
+        self.exploration.set(Some(Exploration {
+            model,
+            report,
+            read,
+            failed: None,
+        }));
+        self.panel.set(Panel::Fuzzing);
+        Ok(())
     }
 
     /// Run the inputs of a difference again and show it at its moment.
@@ -581,15 +739,12 @@ impl Store {
         let Some((report, read)) = self.report.get_untracked() else {
             return;
         };
-        if self.busy.get_untracked().is_some() || (self.dirty.get_untracked() && !self.save().await)
-        {
+        if self.busy.get_untracked().is_some() || self.saved().await.is_err() {
             return;
         }
-        self.busy.set(Some("Running it again…"));
         let body = json!({"ecu": read.ecu, "difference": report["differences"][index]});
-        let answer = api::ask::<Answer>("/api/replay", &body).await;
-        self.busy.set(None);
-        let answer = match answer {
+        let doing = "Running it again…";
+        let answer: Answer = match self.ask_long(doing, "/api/replay", &body).await {
             Ok(a) => a,
             Err(e) => return self.fail(e),
         };

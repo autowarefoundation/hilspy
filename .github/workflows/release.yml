@@ -5,8 +5,9 @@ name: Release
 # since the last release tag (tools/bump_version.py: pyproject.toml,
 # Cargo.toml and the lockfiles), commits "chore: bump version to X", tags
 # vX, builds the wheels and the sdist, creates the GitHub Release,
-# publishes to PyPI (Trusted Publishing, environment "pypi") and pushes the
-# dashboard image to ghcr.io (dashboard.yml).
+# publishes to PyPI (Trusted Publishing, environment "pypi"), pushes the
+# dashboard image to ghcr.io (dashboard.yml) and deploys the studio to GitHub
+# Pages (pages-deploy.yml).
 #
 # workflow_dispatch finishes the release of a version that was already bumped
 # (when a later step failed): it builds from the tag vX, or else from the
@@ -112,7 +113,7 @@ jobs:
           version=$(uv run --no-project python tools/bump_version.py "$BUMP")
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add pyproject.toml Cargo.toml uv.lock Cargo.lock studio/Cargo.lock
+          git add pyproject.toml Cargo.toml uv.lock Cargo.lock studio/Cargo.lock web/Cargo.lock
           git commit -m "chore: bump version to ${version}"
           if ! git push origin "HEAD:${BRANCH}"; then
             # A merge landed after the checkout; it queued a newer run, which
@@ -242,3 +243,14 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true
+
+  pages:
+    # After PyPI: the page tells to install the version it is of.
+    needs: [bump, publish]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages-deploy.yml
+    with:
+      ref: ${{ needs.bump.outputs.sha }}

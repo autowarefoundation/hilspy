@@ -228,6 +228,12 @@ fn build_charts<'a>(
     let at_once = std::thread::available_parallelism().map_or(1, usize::from);
     let mut files = BTreeMap::new();
     for some in charts.chunks(at_once) {
+        if let [one] = some {
+            // Nor are there threads everywhere (a browser has none).
+            let (model, file) = build(*one)?;
+            files.insert(model, file);
+            continue;
+        }
         let built: Vec<Result<_>> = std::thread::scope(|s| {
             let threads: Vec<_> = some.iter().map(|c| s.spawn(|| build(*c))).collect();
             threads
