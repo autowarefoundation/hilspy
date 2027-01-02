@@ -150,16 +150,26 @@ def engine(out: Path, cc: Path, ar: Path) -> None:
     shutil.copy(TARGET / WASM / "release" / "hilspy_web.wasm", out / "engine.wasm")
 
 
+def checkout(source: Path, url: str, commit: str) -> None:
+    """The files of a commit, in `source`.
+
+    CI's cache of target/ keeps the folders of `.git` without their files. So
+    git is told which repository it works on: it would look for one further up,
+    and check the commit out over hilspy's own. And `git init` comes first,
+    always: it mends such a repository, and leaves a whole one as it is."""
+    git = ["git", f"--git-dir={source / '.git'}", f"--work-tree={source}"]
+    source.mkdir(parents=True, exist_ok=True)
+    subprocess.run([*git, "init", "-q"], check=True)
+    fetched = subprocess.run([*git, "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
+    if fetched.returncode != 0:
+        subprocess.run([*git, "fetch", "-q", "--depth=1", url, commit], check=True)
+    subprocess.run([*git, "checkout", "-q", "--force", commit], cwd=source, check=True)
+
+
 def tinycc(out: Path, cc: Path) -> None:
     """TinyCC for each system that an FMU has a library for, and its files."""
     source = TARGET / "tinycc"
-    if not (source / ".git").exists():
-        subprocess.run(["git", "init", "-q", str(source)], check=True)
-    git = ["git", "-C", str(source)]
-    fetched = subprocess.run([*git, "cat-file", "-e", f"{TINYCC_COMMIT}^{{commit}}"]).returncode
-    if fetched != 0:
-        subprocess.run([*git, "fetch", "-q", "--depth=1", TINYCC, TINYCC_COMMIT], check=True)
-    subprocess.run([*git, "checkout", "-q", "--force", TINYCC_COMMIT], check=True)
+    checkout(source, TINYCC, TINYCC_COMMIT)
     version = (source / "VERSION").read_text().strip()
     (source / "config.h").write_text(
         f'#define TCC_VERSION "{version}"\n#define CONFIG_TCCDIR "/tcc"\n'
