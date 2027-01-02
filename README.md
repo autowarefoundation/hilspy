@@ -60,6 +60,7 @@ From a checkout:
 uv sync                             # builds the extension with maturin
 uv run pytest
 uv run tools/build_studio.py        # the page of hilspy.studio (needs rustup; the wheels hold it)
+uv run --group pages tools/build_pages.py  # the studio without a server, to build/pages/
 ```
 
 Versions follow semver and are released by labelling the PR (`bump patch` /
@@ -481,10 +482,47 @@ rights, and so is the C in a chart: open only system files, charts and FMUs
 you trust. The studio serves this
 computer only. Bus simulation inside FMUs (FMI-LS-BUS) is not supported.
 
+#### The studio without installing anything
+
+**<https://autowarefoundation.github.io/hilspy/>** is the studio without a
+server: editing, checking, running, fuzzing and building FMUs all happen in
+the browser, by the same core compiled to WebAssembly. Nothing is uploaded.
+
+* The project is kept in the browser (*Save*). *Open…* takes a `.zip` of a
+  project or its files, *Download* gives the `.zip` back, for
+  `python -m hilspy.studio` and `ecu://`.
+* The C compiler (clang, about 100 MB before compression) is fetched when the
+  page is opened.
+* *Export FMU* builds for Linux (x86_64, arm64) and Windows (x86_64), whatever
+  the computer. For macOS the FMU has the C source only: build it there with
+  `python -m hilspy.studio`.
+* Only charts run there: FMUs of other tools and embedded code (`"command"`)
+  are native programs, and a browser has no CAN interface, so the buses are
+  `mem://`.
+
+The page says so when it is opened, and names what of an opened project does
+not run there.
+
+#### With a coding agent (MCP)
+
+*Edit with coding agent* in the studio, on that page or the local one, shows a
+command that starts [Claude Code](https://claude.com/claude-code) or Codex
+connected to the open page:
+
+```sh
+uv run --no-project --with 'hilspy[agent]' python -m hilspy.agent claude --page 'ws://127.0.0.1:<port>/#<token>'
+```
+
+The agent reads and writes the charts and the system, has the code checked,
+simulates with inputs of its choice, fuzzes and builds FMUs; you see each
+change at once, and Ctrl+Z undoes it. Any other MCP client starts the server
+itself (stdio): `python -m hilspy.agent serve 'ws://…'`. The server listens on
+this computer only and answers only the page that has the token.
+
 ### Fuzzing charts
 
 Can each transition of a chart happen at all, and how? A fuzzer looks for the
-inputs:
+inputs, in the studio under *Fuzzing* or from the command line:
 
 ```sh
 python -m hilspy.fuzz ecus/vcu.chart.json

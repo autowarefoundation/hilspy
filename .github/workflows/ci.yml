@@ -57,6 +57,10 @@ jobs:
           uv run --with playwright pytest -v -rs tests/test_studio_page.py | tee result.txt
           ! grep -qi skipped result.txt
 
+  pages:
+    # The studio without a server, built and used in a browser; not deployed.
+    uses: ./.github/workflows/pages.yml
+
   msrv:
     # The rust-version of Cargo.toml builds what Cargo.lock holds, v4l2 included.
     name: rust (minimum version)

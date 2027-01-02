@@ -2,7 +2,34 @@
  * generated chart.c after `Model`, `variables`, `chart_init` and `chart_run`.
  * Written by hilspy (Apache-2.0). */
 
+#ifdef H_FUEL
+/* In a browser nothing interrupts code: the compiler (trace-pc-guard) has each
+ * branch call this, and a step that takes more than H_FUEL of them ends the
+ * program. WebAssembly has no return address to tell the places apart. */
+void h_stuck(void);
+static uint32_t h_left = H_FUEL;
+#define H_REFUEL() (h_left = H_FUEL)
 #ifdef H_COVER
+FMI3_Export unsigned char h_cover[H_COVER];
+#endif
+__attribute__((no_sanitize("coverage")))
+void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop) {
+    for (uint32_t n = 0; start < stop; start++) *start = n++;
+}
+__attribute__((no_sanitize("coverage")))
+void __sanitizer_cov_trace_pc_guard(uint32_t *place) {
+#ifdef H_COVER
+    h_cover[*place % H_COVER] = 1;
+#else
+    (void)place;
+#endif
+    if (h_left-- == 0) h_stuck();
+}
+#else
+#define H_REFUEL() ((void)0)
+#endif
+
+#if defined(H_COVER) && !defined(H_FUEL)
 /* For a search for inputs: the compiler (-fsanitize-coverage=trace-pc) has
  * each branch of the code call this, which notes the place it was called at. */
 #if defined(__has_attribute)
@@ -100,6 +127,7 @@ fmi3Status fmi3EnterInitializationMode(
 fmi3Status fmi3ExitInitializationMode(fmi3Instance i) {
     Model *m = (Model *)i;
     if (m == NULL) return fmi3Error;
+    H_REFUEL();
     chart_init(m);
     return fmi3OK;
 }
@@ -121,6 +149,7 @@ fmi3Status fmi3DoStep(
     Model *m = (Model *)i;
     (void)no_rollback;
     if (m == NULL || !(h > 0)) return fmi3Error;
+    H_REFUEL();
     /* Every run of the chart due up to the end of the step. */
     for (;;) {
         double due = m->start + (double)(m->runs + 1) * H_STEP;

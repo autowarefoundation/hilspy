@@ -49,6 +49,10 @@ def active(page: Any, state: str) -> None:
     page.wait_for_selector(f'.canvas .state.active[data-state="{state}"]')
 
 
+def test_the_limits_of_github_pages_are_not_those_here(page: Any) -> None:
+    assert page.locator(".limits").count() == 0
+
+
 def test_watch_a_run_and_its_log(page: Any, tmp_path: Path) -> None:
     page.select_option("header select", "10")
     page.click("text=▶ Run")

@@ -1,0 +1,91 @@
+name: Pages
+
+# hilspy studio without a server (tools/build_pages.py), built and used in a
+# browser: by CI on every PR, and before it is deployed (pages-deploy.yml).
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to build (default: the triggering commit)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build and use in a browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            studio
+            web
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: cargo fmt --check
+        working-directory: web
+      - run: uv sync --group pages
+      - run: uv run --group pages tools/build_pages.py
+      - run: uv run --with playwright playwright install --with-deps chromium
+      - name: Use the page (and fail if that was skipped)
+        env:
+          HILSPY_TEST_PAGES: build/pages
+          HILSPY_TEST_PAGE_FMU: build/vcu.fmu
+          HILSPY_TEST_BROWSER: chromium
+        run: |
+          set -o pipefail
+          uv run --with playwright pytest -v -rs tests/test_pages.py | tee result.txt
+          ! grep -qi skipped result.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: page-fmu
+          path: build/vcu.fmu
+          overwrite: true
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/pages
+
+  fmu:
+    # The libraries that the page built for other computers than the above.
+    name: its FMU (${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: page-fmu
+      - run: uv sync --extra ecu
+      - shell: bash
+        env:
+          HILSPY_TEST_PAGE_FMU: vcu.fmu
+        run: |
+          set -o pipefail
+          uv run --extra ecu pytest -v -rs tests/test_page_fmu.py | tee result.txt
+          ! grep -qi skipped result.txt

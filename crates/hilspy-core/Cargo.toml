@@ -13,7 +13,6 @@ afibex.workspace = true
 roxmltree.workspace = true
 libsbf.workspace = true
 prost.workspace = true
-serialport.workspace = true
 nmea.workspace = true
 ublox.workspace = true
 rtcm-rs.workspace = true
@@ -23,16 +22,22 @@ autosar-e2e.workspace = true
 crc.workspace = true
 blf_asc.workspace = true
 thiserror.workspace = true
-fmi-rs.workspace = true
 hilspy-chart.workspace = true
 tempfile.workspace = true
 libafl.workspace = true
 libafl_bolts.workspace = true
-libloading.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
 sysinfo = { workspace = true, optional = true }
+
+# Not in a browser (wasm32-wasip1, `web/`): serial ports and native libraries.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+serialport.workspace = true
+fmi-rs.workspace = true
+libloading.workspace = true
+libafl = { workspace = true, features = ["std"] }
+libafl_bolts = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 socketcan.workspace = true

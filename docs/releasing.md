@@ -6,9 +6,9 @@
 | --- | --- | --- |
 | `pyproject.toml` | `[project] version` | pip, uv, maturin (wheel/sdist metadata) |
 | `Cargo.toml` | `[workspace.package] version` | both crates; `hilspy.__version__` (`CARGO_PKG_VERSION`) |
-| `uv.lock`, `Cargo.lock`, `studio/Cargo.lock` | the `hilspy*` entries | uv, cargo |
+| `uv.lock`, `Cargo.lock`, `studio/Cargo.lock`, `web/Cargo.lock` | the `hilspy*` entries | uv, cargo |
 
-`tools/bump_version.py` changes all four together and
+`tools/bump_version.py` changes them together and
 `tests/test_version.py` fails when they disagree:
 
 ```sh
@@ -50,6 +50,11 @@ the `Labels` workflow; checked by `PR Check`):
    `tools/setup_host.py --dashboard` pulls the tag of the checkout's version.
    *Run workflow* on `Dashboard image` with a version pushes it again from
    the tag `vX`.
+6. **pages** (`pages-deploy.yml`; CI runs `pages.yml`, which builds and tests
+   it, on every PR): the studio without a server, to GitHub Pages. After PyPI,
+   because the page tells to install its own version. *Run workflow* on
+   `Deploy Pages` deploys a branch without a release. Needs *Settings → Pages
+   → Source: GitHub Actions* once.
 
 A failed later step is finished with *Run workflow* on `Release` with the
 version (e.g. `0.2.0`): it builds from the tag `v0.2.0` (or the bump commit)

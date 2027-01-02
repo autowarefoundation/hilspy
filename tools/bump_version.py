@@ -8,7 +8,8 @@
 
 The version lives in `pyproject.toml` (`[project] version`, what pip and uv
 see) and in `Cargo.toml` (`[workspace.package] version`, which becomes
-`hilspy.__version__`); `uv.lock`, `Cargo.lock` and `studio/Cargo.lock` record
+`hilspy.__version__`); `uv.lock`, `Cargo.lock`, `studio/Cargo.lock` and
+`web/Cargo.lock` record
 it too and are regenerated. The release workflow runs this with the bump label of the merged
 pull request.
 """
@@ -87,6 +88,8 @@ def main() -> None:
         subprocess.run(["cargo", "update", "--workspace"], cwd=ROOT, check=True)
         # The studio, a workspace of its own, depends on one crate of this one.
         subprocess.run(["cargo", "update", "hilspy-chart"], cwd=ROOT / "studio", check=True)
+        web = ["cargo", "update", "hilspy-chart", "hilspy-core"]
+        subprocess.run(web, cwd=ROOT / "web", check=True)
     print(f"{old} -> {new}", file=sys.stderr)
     print(new)
 

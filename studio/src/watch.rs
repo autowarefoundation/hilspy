@@ -6,16 +6,17 @@ use std::fmt::Write;
 
 use leptos::html;
 use leptos::prelude::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::store::{store, Difference, Panel, Selection, Store};
+use crate::api;
+use crate::store::{store, ChartReport, Difference, Explored, Inputs, Panel, Selection, Store};
 use crate::trace::{is_never, show, Trace};
 use hilspy_chart::{Causality, NO_STATE, REFERENCE_SUFFIX, RX_AGE, TX_ENABLE};
 
 /// Read the file chosen in an input.
-fn read_file(store: Store, e: &web_sys::Event, take: fn(Store, String, String)) {
+pub fn read_file(store: Store, e: &web_sys::Event, take: fn(Store, String, String)) {
     let Some(input) = e
         .target()
         .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
@@ -66,6 +67,7 @@ pub fn Watch() -> impl IntoView {
                 {tab(Panel::Log, "Log")}
                 {tab(Panel::Frames, "Bus messages")}
                 {tab(Panel::Problems, "Problems")}
+                {tab(Panel::Fuzzing, "Fuzzing")}
                 <Show when=move || store.system.with(|s| !s.compare.is_empty())>
                     {tab(Panel::Differences, "Differences")}
                 </Show>
@@ -74,8 +76,12 @@ pub fn Watch() -> impl IntoView {
                     "Open log…"
                     <input type="file" accept=".jsonl,.json,.log" on:change=move |e| read_file(store, &e, |store, name, text| store.open_log(name, &text))/>
                 </label>
-                <a class="button" href="/api/log" download="ecus.jsonl"
-                    title="Everything kept of the last run, as JSON lines">"Save log"</a>
+                <button title="Everything kept of the last run, as JSON lines"
+                    on:click=move |_| spawn_local(async move {
+                        if let Err(e) = api::download_log("ecus.jsonl").await {
+                            store.fail(e);
+                        }
+                    })>"Save log"</button>
             </nav>
             <div class="pane">
                 {move || match store.panel.get() {
@@ -83,6 +89,7 @@ pub fn Watch() -> impl IntoView {
                     Panel::Log => view! { <Log/> }.into_any(),
                     Panel::Frames => view! { <Messages/> }.into_any(),
                     Panel::Problems => view! { <Problems/> }.into_any(),
+                    Panel::Fuzzing => view! { <Fuzzing/> }.into_any(),
                     Panel::Differences => view! { <Differences/> }.into_any(),
                 }}
             </div>
@@ -857,6 +864,206 @@ fn describe(store: Store, d: &Difference) -> String {
     }
 }
 
+/// The address of a report as a file.
+fn link_to(report: &Value) -> String {
+    let text = serde_json::to_string_pretty(report).unwrap_or_default();
+    format!(
+        "data:application/json,{}",
+        js_sys::encode_uri_component(&text)
+    )
+}
+
+/// When which input is set.
+fn show_inputs(store: Store, inputs: &[Inputs]) -> impl IntoView {
+    let inputs = inputs.iter().map(|c| {
+        let set = c.set.iter();
+        let set = set.map(|(k, v)| format!("{k} = {}", store.show_signal(k, v)));
+        let set = set.collect::<Vec<_>>().join(", ");
+        view! { <li><time>{format!("{} s", c.at)}</time>" "{set}</li> }
+    });
+    view! { <ol>{inputs.collect_view()}</ol> }
+}
+
+/// How long to search.
+#[component]
+fn Within(seconds: RwSignal<f64>) -> impl IntoView {
+    let all = [
+        ("10", "10 s"),
+        ("30", "30 s"),
+        ("120", "2 min"),
+        ("600", "10 min"),
+    ];
+    view! {
+        <label>"within "
+            <select on:change:target=move |e| {
+                seconds.set(e.target().value().parse().unwrap_or(30.0));
+            }>
+                {all.map(|(v, name)| view! {
+                    <option value=v selected=v == "30">{name}</option>
+                }).collect_view()}
+            </select>
+        </label>
+    }
+}
+
+/// What a search found of one transition, in a line.
+fn outcome(t: &Explored) -> String {
+    match &t.found {
+        Some(f) => format!(" at {} s", f.at),
+        None if t.was_active => " not found".into(),
+        None => format!(" not found: {} was never active", t.from),
+    }
+}
+
+/// How each transition of a chart happens: a search for it, and its report.
+#[component]
+fn Fuzzing() -> impl IntoView {
+    let store = store();
+    let seconds = RwSignal::new(30.0);
+    let thorough = RwSignal::new(false);
+    let searches = StoredValue::new(0u64);
+    let model = Memo::new(move |_| store.model().filter(|_| store.chart().is_some()));
+    let idle = move || store.busy.with(Option::is_none);
+    let search = move |_| {
+        let Some(model) = model.get_untracked() else {
+            return;
+        };
+        // Another way each time.
+        let seed = searches.get_value();
+        searches.set_value(seed + 1);
+        let search = json!({
+            "seconds": seconds.get_untracked(),
+            "seed": seed,
+            "thorough": thorough.get_untracked(),
+        });
+        spawn_local(async move {
+            if let Err(e) = store.explore(model, search).await {
+                store.fail(e);
+            }
+        });
+    };
+    let again = move |_| {
+        let Some(e) = store.exploration.get_untracked() else {
+            return;
+        };
+        spawn_local(async move {
+            if let Err(e) = store.replay_chart(e.model, e.report).await {
+                store.fail(e);
+            }
+        });
+    };
+    let summary = move || {
+        store.exploration.with(|e| {
+            let e = e.as_ref()?;
+            let ChartReport {
+                runs,
+                transitions,
+                error,
+                ..
+            } = &e.read;
+            let found = transitions.iter().filter(|t| t.found.is_some()).count();
+            Some(match error {
+                Some(_) => e.model.clone(),
+                None => format!(
+                    "{}: {found} of {} transitions found in {runs} runs",
+                    e.model,
+                    transitions.len()
+                ),
+            })
+        })
+    };
+    let replayed = move || {
+        store.exploration.with(|e| {
+            let failed = e.as_ref()?.failed.as_ref()?;
+            let all = failed
+                .iter()
+                .map(|f| view! { <li class="bad">{f.what.clone()}</li> })
+                .collect_view();
+            let fine = failed.is_empty();
+            Some(view! {
+                {fine.then(|| view! { <li class="good">"Run again: as in the report."</li> })}
+                {all}
+            })
+        })
+    };
+    let crash = move || {
+        store.exploration.with(|e| {
+            let read = &e.as_ref()?.read;
+            let error = read.error.clone()?;
+            Some(view! {
+                <li class="bad"><b>{error}</b>{show_inputs(store, &read.inputs)}</li>
+            })
+        })
+    };
+    let list = move || {
+        store.exploration.with(|e| {
+            let of = e.iter().flat_map(|e| {
+                let all = e.read.transitions.iter().enumerate();
+                all.map(|(i, t)| (e.model.clone(), i, t))
+            });
+            of.map(|(model, i, t)| {
+                let inputs = t.found.as_ref().map(|f| show_inputs(store, &f.inputs));
+                view! {
+                    <li class:bad=t.found.is_none()>
+                        <button title="Show it in the chart"
+                            on:click=move |_| go_to_problem(store, &model, "transition", i)>
+                            {format!("{} → {}", t.from, t.to)}
+                        </button>
+                        " "<code>{t.guard.clone()}</code>
+                        <small>{outcome(t)}</small>
+                        {inputs}
+                    </li>
+                }
+            })
+            .collect_view()
+        })
+    };
+    view! {
+        <div class="filters">
+            <button class="primary" disabled=move || !idle() || model.with(Option::is_none)
+                on:click=search title="Try inputs until every transition has happened">
+                {move || store.busy.get().unwrap_or("Find every transition")}
+            </button>
+            <Within seconds=seconds/>
+            <label title="Go on when all are found, for code that crashes or never returns">
+                <input type="checkbox" on:change:target=move |e| thorough.set(e.target().checked())/>
+                " look for crashes, too"
+            </label>
+            <label class="button" title="A file of python -m hilspy.fuzz --output">
+                "Open report…"
+                <input class="chart-report" type="file" accept=".json" on:change=move |e| {
+                    read_file(store, &e, |store, name, text| {
+                        let Some(model) = untrack(|| store.model()) else {
+                            return store.fail("choose the ECU that it is of first");
+                        };
+                        let report = serde_json::from_str(&text).map_err(|e| e.to_string());
+                        if let Err(e) = report.and_then(|r| store.show_exploration(model, r)) {
+                            store.fail(format!("{name}: {e}"));
+                        }
+                    });
+                }/>
+            </label>
+            {move || store.exploration.with(|e| e.as_ref().map(|e| link_to(&e.report))).map(|url| view! {
+                <a class="button" href=url download="found.json"
+                    title="For python -m hilspy.fuzz --replay, as a regression test">"Save report"</a>
+                <button disabled=move || !idle() on:click=again
+                    title="Does the chart, as it is now, still do this?">"Run it again"</button>
+            })}
+            <span class="hint">{summary}</span>
+        </div>
+        <Show when=move || store.exploration.with(Option::is_some) fallback=move || view! {
+            <p class="hint">
+                {move || match model.get() {
+                    Some(_) => "Looks for the shortest inputs that make each transition of the chart happen.",
+                    None => "Choose an ECU with a chart on the left, to look for the inputs of its transitions.",
+                }}
+            </p>
+        }>
+            <ul class="findings">{replayed}{crash}{list}</ul>
+        </Show>
+    }
+}
+
 /// Where a compared ECU is not as its reference: a search for it, what was
 /// found, and one of them over time.
 #[component]
@@ -880,14 +1087,16 @@ fn Differences() -> impl IntoView {
         // Another way each time.
         let seed = searches.get_value();
         searches.set_value(seed + 1);
-        spawn_local(store.search(name, seconds.get_untracked(), seed));
+        spawn_local(async move {
+            if let Err(e) = store.search(name, seconds.get_untracked(), seed).await {
+                store.fail(e);
+            }
+        });
     };
     let save = move || {
         store.report.with(|r| {
             let (report, _) = r.as_ref()?;
-            let text = serde_json::to_string_pretty(report).ok()?;
-            let text = js_sys::encode_uri_component(&text);
-            Some(format!("data:application/json,{text}"))
+            Some(link_to(report))
         })
     };
     let summary = move || {
@@ -910,14 +1119,6 @@ fn Differences() -> impl IntoView {
             differences
                 .enumerate()
                 .map(|(i, d)| {
-                    let inputs = d.inputs.iter().map(|c| {
-                        let set = c
-                            .set
-                            .iter()
-                            .map(|(k, v)| format!("{k} = {}", store.show_signal(k, v)));
-                        let set = set.collect::<Vec<_>>().join(", ");
-                        view! { <li><time>{format!("{} s", c.at)}</time>" "{set}</li> }
-                    });
                     view! {
                         <li class:on=move || store.difference.get() == Some(i)>
                             <button disabled=move || store.busy.with(Option::is_some)
@@ -926,7 +1127,7 @@ fn Differences() -> impl IntoView {
                                 {describe(store, d)}
                                 <small>{format!(" at {} s", d.at)}</small>
                             </button>
-                            <ol>{inputs.collect_view()}</ol>
+                            {show_inputs(store, &d.inputs)}
                         </li>
                     }
                 })
@@ -961,16 +1162,7 @@ fn Differences() -> impl IntoView {
                 title="Try inputs until the ECU is not as its reference">
                 {move || store.busy.get().unwrap_or("Find a difference")}
             </button>
-            <label>"within "
-                <select on:change:target=move |e| {
-                    seconds.set(e.target().value().parse().unwrap_or(30.0));
-                }>
-                    {[("10", "10 s"), ("30", "30 s"), ("120", "2 min"), ("600", "10 min")]
-                        .map(|(v, name)| view! {
-                            <option value=v selected=v == "30">{name}</option>
-                        }).collect_view()}
-                </select>
-            </label>
+            <Within seconds=seconds/>
             <label class="button" title="A file of python -m hilspy.fuzz --output">
                 "Open report…"
                 <input class="differences-report" type="file" accept=".json" on:change=move |e| {

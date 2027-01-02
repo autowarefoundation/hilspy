@@ -8,6 +8,7 @@ PyO3 layer     crates/hilspy-python           conversions, GIL release, Python p
 Rust core      crates/hilspy-core             Channel = Transport + Codec; registries; formats
 State charts   crates/hilspy-chart            the chart and system files, their checks, chart -> C (no I/O)
 Studio         python/hilspy/studio + studio/ python -m hilspy.studio: a local server + a WebAssembly page
+               web/                           the same page without a server (GitHub Pages): the core in the browser
 Crates         socketcan, can-dbc, afibex,    I/O and parsing
                libsbf, ...
 ```
@@ -391,6 +392,33 @@ of its own.
   the wall clock (speed, pause, step); the page gets the trace as server-sent
   events and keeps it, so a live run and a saved log are viewed by the same
   code (`studio/src/trace.rs`).
+* **Studio without a server** (`web/`, GitHub Pages): `web/backend.js` answers
+  the page's requests in the place of `_server.py`: the same paths and JSON,
+  so the page is one. It asks two workers, one that runs the system and one
+  that searches, each with an `engine.wasm`: `hilspy-core` for WASI
+  (`wasm32-wasip1`), LibAFL included, on a virtual clock (a worker has no
+  threads).
+  *A chart* is compiled by clang, itself WebAssembly (`@yowasp/clang`), to a
+  WebAssembly side module. `web/engine.js` loads it into the engine's memory
+  and table as a system loads a shared library, so that `ecu/fmu/web.rs` calls
+  it as `native.rs` calls an FMU. WebAssembly has no signals and no second
+  process: code that crashes ends the engine, and `engine.js` begins a new one
+  and tells the inputs it was at (the file `hilspy.fuzz` has for this, too).
+  Endless loops are found by counting branches (`H_FUEL` in `fmu_runtime.c`),
+  on the same hooks that count coverage.
+  *FMUs to take along* need native libraries, which that clang cannot make.
+  TinyCC can; it is built to WebAssembly once per target and links against the
+  names of the C library only (`web/tcc/libc` has the declarations). Mach-O
+  needs a signature and Apple's linker stubs: not covered.
+* **Coding agents** (`python/hilspy/agent.py`, `studio/src/agent.rs`): an MCP
+  server has to be a process the agent starts, and the document is in the
+  page. So the server only relays: the page connects to its WebSocket on
+  127.0.0.1, with a token and a checked `Origin`, and runs the tools. They work
+  on the page's own state, hence with undo, and alike with and without
+  hilspy.studio's server. Protocol and pairing are those of
+  autoware_carla_scenario's Scenario Editor. The tools are described in
+  `agent.py` and run in `agent.rs`: keep them in step
+  (`tests/test_agent.py`).
 
 * **Embedded code** (`process.rs`): an ECU can be a program, production code
   built for the host with its board functions replaced by calls of

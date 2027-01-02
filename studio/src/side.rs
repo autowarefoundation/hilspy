@@ -715,7 +715,7 @@ fn SystemFields() -> impl IntoView {
                         }
                     });
                     if label.starts_with("codec") {
-                        look_up(store, write.clone());
+                        spawn_local(store.look_up(write.clone()));
                     }
                 })
             />
@@ -762,25 +762,6 @@ fn SystemFields() -> impl IntoView {
             });
         })>"＋ Bus"</button>
     }
-}
-
-/// Ask the server what a changed bus holds.
-fn look_up(store: Store, name: String) {
-    let Some(bus) = store.system.with_untracked(|s| s.buses.get(&name).cloned()) else {
-        return;
-    };
-    spawn_local(async move {
-        let answer = api::ask("/api/network", &json!({ "bus": bus })).await;
-        // Typed on meanwhile: a later answer comes.
-        let current = store
-            .system
-            .with_untracked(|s| s.buses.get(&name) == Some(&bus));
-        if let (Ok(answer), true) = (answer, current) {
-            store.networks.update(|n| {
-                n.insert(name, answer);
-            });
-        }
-    });
 }
 
 #[component]

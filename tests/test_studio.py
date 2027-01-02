@@ -39,9 +39,10 @@ class Client:
         connection.close()
         return response.status, answer, response.headers
 
-    def post(self, path: str, body: Any) -> None:
+    def post(self, path: str, body: Any) -> Any:
         status, answer, _ = self.ask("POST", path, body)
         assert status == 200, answer
+        return json.loads(answer)
 
     def log(self) -> list[dict[str, Any]]:
         return [json.loads(line) for line in self.ask("GET", "/api/log")[1].splitlines()]
@@ -156,6 +157,32 @@ def test_check(client: Client) -> None:
     (problem,) = json.loads(client.ask("POST", "/api/check", {"chart": chart})[1])
     assert (problem["kind"], problem["index"], problem["field"]) == ("transition", 0, "guard")
     assert "ignitoin" in problem["message"]
+
+
+@needs_compiler
+def test_explore_a_chart(client: Client, directory: Path) -> None:
+    chart = json.loads((directory / "vcu.chart.json").read_text())
+    report = client.post("/api/explore", {"chart": chart, "search": {"seconds": 20}})
+    assert all(t["found"] for t in report["transitions"])
+    again = client.post("/api/replay_chart", {"chart": chart, "report": report})
+    assert again["failed"] == []
+    chart["transitions"][0]["guard"] = "false"
+    again = client.post("/api/replay_chart", {"chart": chart, "report": report})
+    assert "Off -> On" in again["failed"][0]["what"]
+    # Inputs that end its code are a result, what does not build is not.
+    chart["transitions"][0]["guard"] = "ignition && (abort(), true)"
+    report = client.post("/api/explore", {"chart": chart})
+    assert "ends the program" in report["error"]
+    assert any(i["set"].get("ignition") for i in report["inputs"])
+
+
+@needs_compiler
+def test_simulate(client: Client) -> None:
+    inputs = [{"at": 0.5, "ecu": "VCU", "set": {"ignition": True}}]
+    answer = client.post("/api/simulate", {"inputs": inputs, "until": 1})
+    events = [json.loads(line) for line in answer["trace"].splitlines()]
+    (change,) = [e["fields"] for e in events if "Off -> On" in str(e["fields"].get("message"))]
+    assert change["ecu"] == "VCU" and change["message"].startswith("t=0.51")
 
 
 @needs_compiler

@@ -79,7 +79,7 @@ jobs:
           python -c "import hilspy; print(hilspy.__version__)"
           python -m hilspy.studio --help
           python -c "from hilspy.studio._server import STATIC; assert (STATIC / 'studio_bg.wasm').exists()"
-          python -m pip install pytest cantools numpy pynmeagps pyubx2 pyrtcm tomli
+          python -m pip install pytest cantools numpy pynmeagps pyubx2 pyrtcm websockets tomli
           cd tests && python -m pytest -q -p no:cacheprovider .
       - uses: actions/upload-artifact@v4
         with:
@@ -110,7 +110,7 @@ jobs:
           python -c "import hilspy; print(hilspy.__version__)"
           python -m hilspy.studio --help
           python -c "from hilspy.studio._server import STATIC; assert (STATIC / 'studio_bg.wasm').exists()"
-          python -m pip install pytest cantools numpy pynmeagps pyubx2 pyrtcm
+          python -m pip install pytest cantools numpy pynmeagps pyubx2 pyrtcm websockets
           cd tests && python -m pytest -q -p no:cacheprovider .
       - uses: actions/upload-artifact@v4
         with:
