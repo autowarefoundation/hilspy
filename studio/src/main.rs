@@ -7,6 +7,7 @@ mod agent;
 mod api;
 mod canvas;
 mod geometry;
+mod limits;
 mod routes;
 mod side;
 mod store;
@@ -89,10 +90,11 @@ fn App() -> impl IntoView {
         </Show>
         {move || store.loading.get().map(|part| view! {
             <p class="loading" role="status">
-                "Getting the C compiler, for the first time only…"
+                "Getting the C compiler…"
                 <progress max="1" value=part.to_string()></progress>
             </p>
         })}
+        <limits::Limits/>
         <agent::Dialog/>
         <div class="body">
             <Ecus/>

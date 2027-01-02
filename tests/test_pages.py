@@ -74,6 +74,32 @@ def choose(page: Any, *files: Path) -> None:
     page.set_input_files("input.project", files)
 
 
+def test_what_the_page_cannot_do_is_said(context: Any, site: str, tmp_path: Path) -> None:
+    here = context.new_context()
+    page = here.new_page()
+    page.set_default_timeout(60_000)
+    page.goto(site)
+    page.wait_for_selector(".limits:has-text('macOS')")
+    page.wait_for_selector(".overview .state")
+    assert page.locator(".unsupported").count() == 0  # the example runs
+    page.click("text=Close")
+    page.reload()
+    page.click("text=Don't show again")
+    page.reload()
+    page.wait_for_selector(".overview .state")
+    assert page.locator(".limits").count() == 0
+
+    # What is in a project is said whether that was read or not.
+    system = json.loads((ECUS / "system.json").read_text())
+    system["ecus"]["BRAKE"] = {"command": ["./brake"], "node": "BRAKE"}
+    system["buses"]["can0"]["url"] = "can://can0"
+    (tmp_path / "system.json").write_text(json.dumps(system))
+    choose(page, tmp_path / "system.json")
+    shown = page.wait_for_selector(".unsupported").inner_text()
+    assert "BRAKE is embedded code" in shown and "can://can0" in shown
+    here.close()
+
+
 def test_a_run(page: Any, tmp_path: Path) -> None:
     page.select_option("header select", "10")
     page.click("text=▶ Run")

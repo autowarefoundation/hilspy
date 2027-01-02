@@ -500,6 +500,9 @@ the browser, by the same core compiled to WebAssembly. Nothing is uploaded.
   are native programs, and a browser has no CAN interface, so the buses are
   `mem://`.
 
+The page says so when it is opened, and names what of an opened project does
+not run there.
+
 #### With a coding agent (MCP)
 
 *Edit with coding agent* in the studio, on that page or the local one, shows a

@@ -70,6 +70,11 @@ header time { font-variant-numeric: tabular-nums; min-width: 74px; text-align: r
 .banner { margin: 0; padding: 6px 12px; background: var(--critical); color: #fff; }
 .loading { display: flex; gap: 10px; align-items: center; margin: 0; padding: 4px 12px;
   background: var(--on); }
+.limits { display: flex; gap: 8px; align-items: start; padding: 7px 12px; background: var(--surface);
+  border-left: 4px solid var(--warning); border-bottom: 1px solid var(--line); }
+.limits > div { flex: 1; }
+.limits ul { margin: 2px 0; padding-left: 20px; }
+.limits.unsupported { border-left-color: var(--critical); }
 .agent.connected { border-color: var(--good); }
 dialog { width: min(680px, 92vw); color: var(--ink); background: var(--surface);
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
