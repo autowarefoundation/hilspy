@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import threading
@@ -198,6 +199,20 @@ def test_a_difference_is_found_and_shown(page: Any, tmp_path: Path) -> None:
     page.wait_for_selector('.canvas [data-state="Applying"]')
 
 
+def stack_flags(library: bytes) -> int | None:
+    """What an ELF library asks of the stack (PT_GNU_STACK). glibc from 2.41 on
+    does not load one that wants it executable, or does not say."""
+    (start,), (size, count) = (
+        struct.unpack_from("<Q", library, 32),
+        struct.unpack_from("<HH", library, 54),
+    )
+    for at in range(start, start + size * count, size):
+        kind, flags = struct.unpack_from("<II", library, at)
+        if kind == 0x6474E551:
+            return int(flags)
+    return None
+
+
 def test_an_fmu_of_the_page_is_the_chart(page: Any, tmp_path: Path) -> None:
     page.click('.ecus button:has-text("VCU")')
     with page.expect_download() as download:
@@ -208,6 +223,9 @@ def test_an_fmu_of_the_page_is_the_chart(page: Any, tmp_path: Path) -> None:
     is_as_its_chart(fmu, tmp_path / "ecus")
     with zipfile.ZipFile(fmu) as archive:
         names = archive.namelist()
+        for name in names:
+            if name.endswith(".so"):
+                assert stack_flags(archive.read(name)) == 6, name  # readable, writable
     for platform in ("x86_64-linux", "aarch64-linux", "x86_64-windows"):
         assert any(n.startswith(f"binaries/{platform}/") for n in names)
 

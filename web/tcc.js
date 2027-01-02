@@ -80,7 +80,9 @@ export class Tcc {
         for (const library of ["libm.so.6", "libc.so.6"]) {
           this.#run(tcc, ["-B/tcc", "-shared", "-nostdlib", `-Wl,-soname=${library}`, "-o", `/work/${library}`, "/work/stub.c"], work);
         }
-        args.push("-isystem", "/libc", "/work/chart.c", ...own, "/work/libm.so.6", "/work/libc.so.6");
+        // Without it a library asks for a stack that is code, and glibc
+        // from 2.41 on does not load it.
+        args.push("-Wl,-z,noexecstack", "-isystem", "/libc", "/work/chart.c", ...own, "/work/libm.so.6", "/work/libc.so.6");
       }
       this.#run(tcc, ["-B/tcc", ...args], work);
       binaries[`binaries/${platform}/${model}${suffix}`] = work.get("library").data;
