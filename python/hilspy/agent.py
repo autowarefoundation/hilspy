@@ -329,14 +329,15 @@ async def _serve(url: PageUrl, origins: Sequence[str]) -> None:
 
     page = Page(url.token, origins)
     loop = asyncio.get_running_loop()
-    lines: asyncio.Queue[str | None] = asyncio.Queue()
+    lines: asyncio.Queue[bytes | None] = asyncio.Queue()
 
     def read() -> None:
-        for line in sys.stdin:
+        # MCP is UTF-8, whatever the system's encoding is (Windows).
+        for line in sys.stdin.buffer:
             loop.call_soon_threadsafe(lines.put_nowait, line)
         loop.call_soon_threadsafe(lines.put_nowait, None)
 
-    async def handle(line: str) -> None:
+    async def handle(line: bytes) -> None:
         try:
             reply = await answer(page, json.loads(line))
         except ValueError:

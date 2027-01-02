@@ -41,7 +41,7 @@ class Server:
         message: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params}
         if number is not None:
             message["id"] = number
-        self.process.stdin.write(json.dumps(message).encode() + b"\n")
+        self.process.stdin.write(json.dumps(message, ensure_ascii=False).encode() + b"\n")
 
     async def receive(self) -> dict[str, Any]:
         assert self.process.stdout is not None
@@ -93,9 +93,9 @@ def test_a_call_goes_to_the_page_and_back() -> None:
 
             page = await server.page()
             assert json.loads(await page.recv()) == {"type": "welcome"}
-            server.send("tools/call", 3, name="fuzz_chart", arguments={"model": "a.chart.json"})
+            server.send("tools/call", 3, name="fuzz_chart", arguments={"model": "é.chart.json"})
             first = json.loads(await page.recv())
-            assert (first["tool"], first["args"]) == ("fuzz_chart", {"model": "a.chart.json"})
+            assert (first["tool"], first["args"]) == ("fuzz_chart", {"model": "é.chart.json"})
             # A search holds up nothing.
             server.send("tools/call", 4, name="get_project")
             second = json.loads(await page.recv())
@@ -181,7 +181,12 @@ def test_the_agent_is_started_with_the_server(name: str, monkeypatch: pytest.Mon
     def execv(program: str, arguments: list[str]) -> None:
         started.extend([program, *arguments])
 
+    def call(arguments: list[str]) -> int:  # Windows
+        started.extend([arguments[0], name, *arguments[1:]])
+        return 0
+
     monkeypatch.setattr("os.execv", execv)
+    monkeypatch.setattr("subprocess.call", call)
     monkeypatch.setattr("shutil.which", lambda program: f"/bin/{program}")
     url = f"ws://127.0.0.1:20000/#{TOKEN}"
     agent.main([name, "--page", url, "fix", "the brake"])
